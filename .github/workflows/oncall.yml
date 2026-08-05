@@ -1,8 +1,9 @@
 name: Post weekly on-call
+
 on:
   schedule:
-    - cron: '0 5 * * 1'  # 05:00 UTC Monday ≈ 07:00/08:00 Beirut, check DST
-  workflow_dispatch: {}   # lets you trigger it manually to test
+    - cron: '0 4-6 * * 1'
+  workflow_dispatch: {}
 
 jobs:
   post:
