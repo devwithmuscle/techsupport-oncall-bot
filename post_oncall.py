@@ -15,11 +15,6 @@ TARGET_LOCAL_HOUR = 7  # 07:00 local time
 
 
 def is_correct_local_time():
-    """
-    Returns True only during the target local hour, correctly handling
-    the Beirut DST transitions (last Sunday of March / last Sunday of
-    October) without any hardcoded UTC offset.
-    """
     local_now = datetime.now(ZoneInfo(LOCAL_TZ))
     return local_now.hour == TARGET_LOCAL_HOUR
 
@@ -64,10 +59,15 @@ def post_to_slack(token, text):
 
 
 def main():
-    if not is_correct_local_time():
+    is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+
+    if not is_manual_run and not is_correct_local_time():
         local_now = datetime.now(ZoneInfo(LOCAL_TZ))
         print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet (currently {local_now.strftime('%H:%M %Z')}), skipping.")
         return
+
+    if is_manual_run:
+        print("Manual trigger detected - posting immediately, skipping time gate.")
 
     token = os.environ["SLACK_BOT_TOKEN"]
     today = date.today()
