@@ -10,7 +10,7 @@ TEAM = [
 ]
 ROTATION_START = date(2026, 8, 3)  # Monday - Ralph's week, week 1
 LOCAL_TZ = "Asia/Beirut"
-TARGET_LOCAL_HOUR = 14  # 14:00 local time on Friday
+TARGET_LOCAL_HOUR = 12  # 12:00 local time on Friday
 
 
 def is_correct_local_time():
@@ -55,22 +55,30 @@ def send_dm(token, channel_id, text):
 
 
 def main():
-    if not is_correct_local_time():
+    is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+
+    if not is_manual_run and not is_correct_local_time():
         local_now = datetime.now(ZoneInfo(LOCAL_TZ))
         print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet (currently {local_now.strftime('%H:%M %Z')}), skipping.")
         return
+
+    if is_manual_run:
+        print("Manual trigger detected - sending immediately, skipping time gate.")
 
     token = os.environ["SLACK_BOT_TOKEN"]
     today = date.today()
 
     upcoming_monday = get_next_monday(today)
     upcoming_sunday = upcoming_monday + timedelta(days=6)
+    iso_week = upcoming_monday.isocalendar().week
     person = get_person_for_week(upcoming_monday)
 
     dm_channel = open_dm(token, person["slack_user_id"])
     text = (
-        f":wave: Heads up - you're on call for tech support next week "
-        f"({upcoming_monday.strftime('%b %d')} - {upcoming_sunday.strftime('%b %d')})."
+        f":calendar: *Tech Support On-Call Schedule - Week {iso_week}*\n"
+        f"{upcoming_monday.strftime('%A, %b %d')} - {upcoming_sunday.strftime('%A, %b %d')}\n"
+        f"\n"
+        f"You're on call starting Monday."
     )
     send_dm(token, dm_channel, text)
     print(f"DM sent to {person['name']}")
