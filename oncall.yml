@@ -1,0 +1,18 @@
+name: Post weekly on-call
+on:
+  schedule:
+    - cron: '0 5 * * 1'  # 05:00 UTC Monday ≈ 07:00/08:00 Beirut, check DST
+  workflow_dispatch: {}   # lets you trigger it manually to test
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - run: python post_oncall.py
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
