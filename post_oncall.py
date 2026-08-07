@@ -1,45 +1,60 @@
 import os
 import requests
-from datetime import date, timedelta, datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-TEAM = [
-    {"name": "Ralph Rizk",         "slack_user_id": "U0A9K9QTY2X"},
-    {"name": "Ahmad Abdel Sater",  "slack_user_id": "U0ACRNBP04R"},
-    {"name": "Hussein Yassine",    "slack_user_id": "U09G7RFKQDN"},
-]
-ROTATION_START = date(2026, 8, 3)  # Monday - Ralph's week, week 1
+from oncall_config import (
+    LOCAL_TZ,
+    get_current_and_next,
+    get_week_range,
+)
+
 CHANNEL = "#tech-support"
-LOCAL_TZ = "Asia/Beirut"
-TARGET_LOCAL_HOUR = 7  # 07:00 local time
+TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday
 
 
 def is_correct_local_time():
     """
-    Returns True only during the target local hour, correctly handling
-    the Beirut DST transitions (last Sunday of March / last Sunday of
-    October) without any hardcoded UTC offset.
+    True only during the target local hour. Uses the real timezone
+    database so the Beirut DST transitions (last Sunday of March /
+    last Sunday of October) are handled without a hardcoded UTC offset.
     """
     local_now = datetime.now(ZoneInfo(LOCAL_TZ))
     return local_now.hour == TARGET_LOCAL_HOUR
 
 
-def get_week_index(today):
-    weeks_elapsed = (today - ROTATION_START).days // 7
-    return weeks_elapsed % len(TEAM)
+def already_posted_this_week(token, today):
+    """
+    Checks the channel's recent history for a message this bot already
+    sent for the current rotation week, so a delayed cron run (GitHub's
+    `schedule` trigger is best-effort and can land late) doesn't produce
+    a duplicate post when the hourly check catches it on a later pass.
+    """
+    week_start, _ = get_week_range(today)
+    iso_week = week_start.isocalendar().week
+    marker = f"Week {iso_week}"
 
+    resp = requests.get(
+        "https://slack.com/api/conversations.history",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"channel": CHANNEL, "limit": 20},
+        timeout=10,
+    )
+    result = resp.json()
+    if not result.get("ok"):
+        # If we can't check, fail open rather than silently skip a real post -
+        # a rare duplicate is a smaller problem than a rare silent gap.
+        print(f"Warning: could not check history ({result.get('error')}), proceeding.")
+        return False
 
-def get_week_range(today):
-    weeks_elapsed = (today - ROTATION_START).days // 7
-    week_start = ROTATION_START + timedelta(weeks=weeks_elapsed)
-    week_end = week_start + timedelta(days=6)
-    return week_start, week_end
+    for msg in result.get("messages", []):
+        if marker in msg.get("text", ""):
+            return True
+    return False
 
 
 def build_message(today):
-    idx = get_week_index(today)
-    current = TEAM[idx]
-    nxt = TEAM[(idx + 1) % len(TEAM)]
+    current, nxt = get_current_and_next(today)
     week_start, week_end = get_week_range(today)
     iso_week = week_start.isocalendar().week
 
@@ -66,23 +81,25 @@ def post_to_slack(token, text):
 
 
 def main():
-    # Manual runs (workflow_dispatch) always post immediately, so testing
-    # doesn't require waiting for the exact local hour. Only the real
-    # scheduled Monday trigger respects the local-time gate.
+    # Manual runs (workflow_dispatch) post immediately so testing does not
+    # require waiting for the exact local hour. Only the real scheduled
+    # Monday trigger respects the local-time gate.
     is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    today = date.today()
+    token = os.environ["SLACK_BOT_TOKEN"]
 
-    if not is_manual_run and not is_correct_local_time():
-        local_now = datetime.now(ZoneInfo(LOCAL_TZ))
-        print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet (currently {local_now.strftime('%H:%M %Z')}), skipping.")
-        return
-
-    if is_manual_run:
+    if not is_manual_run:
+        if not is_correct_local_time():
+            local_now = datetime.now(ZoneInfo(LOCAL_TZ))
+            print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet (currently {local_now.strftime('%H:%M %Z')}), skipping.")
+            return
+        if already_posted_this_week(token, today):
+            print("Already posted for this rotation week, skipping duplicate.")
+            return
+    else:
         print("Manual trigger detected - posting immediately, skipping time gate.")
 
-    token = os.environ["SLACK_BOT_TOKEN"]
-    today = date.today()
-    text = build_message(today)
-    post_to_slack(token, text)
+    post_to_slack(token, build_message(today))
     print("Posted successfully")
 
 
