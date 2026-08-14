@@ -18,11 +18,12 @@ TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday
 def build_message(today):
     current, nxt = get_current_and_next(today)
     week_start, week_end = get_week_range(today)
-    iso_week = week_start.isocalendar().week
 
+    # Deliberately no @channel/@here here - this posts every Monday and a
+    # broad ping every week trains people to mute or ignore it. Tagging the
+    # on-call person directly is enough; anyone else can check the channel.
     return (
-        f"<!channel>\n"
-        f":calendar: *Tech Support On-Call Schedule - Week {iso_week}*\n"
+        f":calendar: *Tech Support On-Call Schedule - {week_marker(week_start)}*\n"
         f"{week_start.strftime('%A, %b %d')} - {week_end.strftime('%A, %b %d')}\n"
         f"\n"
         f"This week: <@{current['slack_user_id']}>\n"

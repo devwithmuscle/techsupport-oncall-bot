@@ -7,8 +7,8 @@ def test_build_message_mentions_current_and_next():
     monday = date(2026, 8, 10)  # Ahmad's week; Hussein is next
     text = build_message(monday)
 
-    assert "<!channel>" in text
-    assert "Week 33" in text
+    assert "<!channel>" not in text
+    assert "Week 33-2026" in text
     assert "This week: <@U0ACRNBP04R>" in text
     assert "Next week: Hussein Yassine" in text
 

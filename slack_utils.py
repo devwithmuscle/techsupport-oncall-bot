@@ -21,11 +21,15 @@ def is_target_local_hour(local_tz, target_hour):
 def week_marker(week_start):
     """
     The de-dup marker embedded in every message this bot sends, e.g.
-    "Week 33". Both post_oncall.py and oncall_reminder.py build this from
-    the Monday of the relevant rotation week, then pass it straight through
-    to already_announced() to check for a duplicate before posting.
+    "Week 33-2026". Both post_oncall.py and oncall_reminder.py build this
+    from the Monday of the relevant rotation week, then pass it straight
+    through to already_announced() to check for a duplicate before posting.
+
+    Includes the ISO year (not just the week number) so a rotation week
+    isn't mistaken for the same week number in a different year.
     """
-    return f"Week {week_start.isocalendar().week}"
+    iso = week_start.isocalendar()
+    return f"Week {iso.week}-{iso.year}"
 
 
 def already_announced(token, channel_id, marker, limit=20):
