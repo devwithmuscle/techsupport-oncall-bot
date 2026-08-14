@@ -1,8 +1,14 @@
+from datetime import date
 from datetime import datetime as real_datetime
 
 import pytest
 
 import slack_utils as su
+
+
+def test_week_marker_formats_iso_week():
+    monday = date(2026, 8, 10)
+    assert su.week_marker(monday) == f"Week {monday.isocalendar().week}"
 
 
 class FakeResponse:

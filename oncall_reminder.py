@@ -2,7 +2,7 @@ import os
 from datetime import date, timedelta
 
 from oncall_config import LOCAL_TZ, get_person_for_week
-from slack_utils import already_announced, is_target_local_hour, open_dm, post_message
+from slack_utils import already_announced, is_target_local_hour, open_dm, post_message, week_marker
 
 TARGET_LOCAL_HOUR = 8  # 08:00 local time on Friday
 
@@ -37,7 +37,7 @@ def main():
         if not is_target_local_hour(LOCAL_TZ, TARGET_LOCAL_HOUR):
             print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet, skipping.")
             return
-        marker = f"Week {upcoming_monday.isocalendar().week}"
+        marker = week_marker(upcoming_monday)
         if already_announced(token, dm_channel, marker, limit=10):
             print("Already sent reminder for this upcoming week, skipping duplicate.")
             return

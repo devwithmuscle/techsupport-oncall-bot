@@ -2,7 +2,7 @@ import os
 from datetime import date
 
 from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range
-from slack_utils import already_announced, is_target_local_hour, post_message
+from slack_utils import already_announced, is_target_local_hour, post_message, week_marker
 
 CHANNEL = "#tech-support"
 TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday
@@ -36,7 +36,7 @@ def main():
             print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet, skipping.")
             return
         week_start, _ = get_week_range(today)
-        marker = f"Week {week_start.isocalendar().week}"
+        marker = week_marker(week_start)
         if already_announced(token, CHANNEL, marker):
             print("Already posted for this rotation week, skipping duplicate.")
             return
