@@ -73,3 +73,47 @@ def post_message(token, channel_id, text):
     result = resp.json()
     if not result.get("ok"):
         raise Exception(f"Slack API error: {result.get('error')}")
+
+
+def resolve_channel_id(token, channel_name):
+    """
+    Resolves a channel name (e.g. "#tech-support") to its Slack channel ID.
+
+    conversations.setTopic requires an ID - unlike chat.postMessage and
+    conversations.history, it has no "#name" fallback.
+    """
+    target = channel_name.lstrip("#")
+    cursor = None
+    while True:
+        params = {"types": "public_channel,private_channel", "limit": 200}
+        if cursor:
+            params["cursor"] = cursor
+        resp = requests.get(
+            "https://slack.com/api/conversations.list",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+            timeout=10,
+        )
+        result = resp.json()
+        if not result.get("ok"):
+            raise Exception(f"Slack API error listing channels: {result.get('error')}")
+
+        for channel in result.get("channels", []):
+            if channel.get("name") == target:
+                return channel["id"]
+
+        cursor = result.get("response_metadata", {}).get("next_cursor")
+        if not cursor:
+            raise Exception(f"Channel {channel_name!r} not found via conversations.list")
+
+
+def set_channel_topic(token, channel_id, topic):
+    resp = requests.post(
+        "https://slack.com/api/conversations.setTopic",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"channel": channel_id, "topic": topic},
+        timeout=10,
+    )
+    result = resp.json()
+    if not result.get("ok"):
+        raise Exception(f"Slack API error setting topic: {result.get('error')}")
