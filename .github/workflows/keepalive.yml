@@ -1,0 +1,28 @@
+name: Keepalive
+
+# GitHub disables `schedule` triggers on a repo after 60 days with no
+# activity. This is a 3-person rotation that could easily go that long
+# without a real commit, which would silently kill the on-call cron jobs.
+# This workflow makes a trivial monthly commit purely to keep the repo
+# "active" so oncall.yml and oncall-reminder.yml keep firing.
+on:
+  schedule:
+    - cron: '0 3 1 * *'  # 03:00 UTC on the 1st of every month
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: date -u +"%Y-%m-%dT%H:%M:%SZ" > .keepalive
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .keepalive
+          git diff --cached --quiet && echo "Nothing to commit" && exit 0
+          git commit -m "chore: keepalive (prevent 60-day Actions auto-disable)"
+          git push

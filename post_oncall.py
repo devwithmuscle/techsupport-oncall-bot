@@ -2,7 +2,14 @@ import os
 from datetime import date
 
 from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range
-from slack_utils import already_announced, is_target_local_hour, post_message, week_marker
+from slack_utils import (
+    already_announced,
+    is_target_local_hour,
+    post_message,
+    resolve_channel_id,
+    set_channel_topic,
+    week_marker,
+)
 
 CHANNEL = "#tech-support"
 TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday
@@ -21,6 +28,11 @@ def build_message(today):
         f"This week: <@{current['slack_user_id']}>\n"
         f"Next week: {nxt['name']}"
     )
+
+
+def build_topic(today):
+    current, _ = get_current_and_next(today)
+    return f"On-call: {current['name']}"
 
 
 def main():
@@ -45,6 +57,15 @@ def main():
 
     post_message(token, CHANNEL, build_message(today))
     print("Posted successfully")
+
+    try:
+        channel_id = resolve_channel_id(token, CHANNEL)
+        set_channel_topic(token, channel_id, build_topic(today))
+        print("Channel topic updated")
+    except Exception as e:
+        # Best-effort - a broken topic update should never fail the run or
+        # mask the fact that the actual on-call post above went out fine.
+        print(f"Warning: could not update channel topic ({e})")
 
 
 if __name__ == "__main__":

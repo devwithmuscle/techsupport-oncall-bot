@@ -95,3 +95,63 @@ def test_post_message_raises_on_api_error(monkeypatch):
     monkeypatch.setattr(su.requests, "post", fake_post)
     with pytest.raises(Exception):
         su.post_message("token", "C123", "hello")
+
+
+def test_resolve_channel_id_finds_match(monkeypatch):
+    def fake_get(url, headers, params, timeout):
+        return FakeResponse({
+            "ok": True,
+            "channels": [{"name": "general", "id": "C1"}, {"name": "tech-support", "id": "C2"}],
+            "response_metadata": {"next_cursor": ""},
+        })
+
+    monkeypatch.setattr(su.requests, "get", fake_get)
+    assert su.resolve_channel_id("token", "#tech-support") == "C2"
+
+
+def test_resolve_channel_id_paginates(monkeypatch):
+    pages = [
+        {"ok": True, "channels": [{"name": "general", "id": "C1"}], "response_metadata": {"next_cursor": "page2"}},
+        {"ok": True, "channels": [{"name": "tech-support", "id": "C2"}], "response_metadata": {"next_cursor": ""}},
+    ]
+
+    def fake_get(url, headers, params, timeout):
+        return FakeResponse(pages.pop(0))
+
+    monkeypatch.setattr(su.requests, "get", fake_get)
+    assert su.resolve_channel_id("token", "tech-support") == "C2"
+
+
+def test_resolve_channel_id_raises_when_not_found(monkeypatch):
+    def fake_get(url, headers, params, timeout):
+        return FakeResponse({"ok": True, "channels": [], "response_metadata": {"next_cursor": ""}})
+
+    monkeypatch.setattr(su.requests, "get", fake_get)
+    with pytest.raises(Exception):
+        su.resolve_channel_id("token", "#nonexistent")
+
+
+def test_resolve_channel_id_raises_on_api_error(monkeypatch):
+    def fake_get(url, headers, params, timeout):
+        return FakeResponse({"ok": False, "error": "missing_scope"})
+
+    monkeypatch.setattr(su.requests, "get", fake_get)
+    with pytest.raises(Exception):
+        su.resolve_channel_id("token", "#tech-support")
+
+
+def test_set_channel_topic_succeeds_silently(monkeypatch):
+    def fake_post(url, headers, json, timeout):
+        return FakeResponse({"ok": True})
+
+    monkeypatch.setattr(su.requests, "post", fake_post)
+    su.set_channel_topic("token", "C123", "On-call: Someone")
+
+
+def test_set_channel_topic_raises_on_api_error(monkeypatch):
+    def fake_post(url, headers, json, timeout):
+        return FakeResponse({"ok": False, "error": "cant_update_topic"})
+
+    monkeypatch.setattr(su.requests, "post", fake_post)
+    with pytest.raises(Exception):
+        su.set_channel_topic("token", "C123", "On-call: Someone")
