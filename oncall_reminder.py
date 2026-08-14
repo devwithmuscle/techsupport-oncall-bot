@@ -14,9 +14,8 @@ def get_next_monday(today):
 
 
 def build_message(upcoming_monday, upcoming_sunday):
-    iso_week = upcoming_monday.isocalendar().week
     return (
-        f":calendar: *Tech Support On-Call Schedule - Week {iso_week}*\n"
+        f":calendar: *Tech Support On-Call Schedule - {week_marker(upcoming_monday)}*\n"
         f"{upcoming_monday.strftime('%A, %b %d')} - {upcoming_sunday.strftime('%A, %b %d')}\n"
         f"\n"
         f"You're on call starting Monday."

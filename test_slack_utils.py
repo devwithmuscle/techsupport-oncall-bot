@@ -6,9 +6,10 @@ import pytest
 import slack_utils as su
 
 
-def test_week_marker_formats_iso_week():
+def test_week_marker_formats_iso_week_and_year():
     monday = date(2026, 8, 10)
-    assert su.week_marker(monday) == f"Week {monday.isocalendar().week}"
+    iso = monday.isocalendar()
+    assert su.week_marker(monday) == f"Week {iso.week}-{iso.year}"
 
 
 class FakeResponse:
