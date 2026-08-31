@@ -1,5 +1,8 @@
 from datetime import date
+from datetime import datetime as real_datetime
 
+import post_oncall
+import slack_utils as su
 from post_oncall import build_message, build_topic
 
 
@@ -16,3 +19,90 @@ def test_build_message_mentions_current_and_next():
 def test_build_topic_names_current_person():
     monday = date(2026, 8, 10)
     assert build_topic(monday) == "On-call: Ahmad Abdel Sater"
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+def _run_main_at(monkeypatch, when, history_messages=None):
+    """Runs post_oncall.main() as if it were a real scheduled run at `when`
+    (a datetime), with Slack channel history returning `history_messages`
+    (default: none, i.e. nothing announced yet). Returns the list of
+    chat.postMessage payloads that were sent."""
+
+    class FakeDateTime:
+        @staticmethod
+        def now(tz):
+            return when.replace(tzinfo=tz)
+
+    monkeypatch.setattr(su, "datetime", FakeDateTime)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+
+    posted = []
+
+    def fake_get(url, headers, params, timeout):
+        if url.endswith("conversations.history"):
+            return FakeResponse({"ok": True, "messages": history_messages or [], "response_metadata": {"next_cursor": ""}})
+        if url.endswith("conversations.list"):
+            return FakeResponse({
+                "ok": True,
+                "channels": [{"name": "tech-support", "id": "C1"}],
+                "response_metadata": {"next_cursor": ""},
+            })
+        raise AssertionError(f"unexpected GET to {url}")
+
+    def fake_post(url, headers, json, timeout):
+        if url.endswith("chat.postMessage"):
+            posted.append(json)
+            return FakeResponse({"ok": True})
+        if url.endswith("conversations.setTopic"):
+            return FakeResponse({"ok": True})
+        raise AssertionError(f"unexpected POST to {url}")
+
+    monkeypatch.setattr(su.requests, "get", fake_get)
+    monkeypatch.setattr(su.requests, "post", fake_post)
+
+    post_oncall.main()
+    return posted
+
+
+def test_post_oncall_sends_on_time_monday_morning(monkeypatch):
+    posted = _run_main_at(monkeypatch, real_datetime(2026, 8, 24, 7, 0))  # Monday, exactly on target
+    assert len(posted) == 1
+    assert "Week 35-2026" in posted[0]["text"]
+
+
+def test_post_oncall_not_yet_due_before_target(monkeypatch):
+    posted = _run_main_at(monkeypatch, real_datetime(2026, 8, 24, 6, 0))  # Monday, before 07:00
+    assert posted == []
+
+
+def test_post_oncall_catches_up_when_the_exact_hour_was_missed(monkeypatch):
+    """Regression test for the original bug: if the 07:00 Monday attempt
+    never fires (GitHub dropped it, as happened 2026-08-31), a later run
+    the same day must still deliver the message - not skip forever because
+    it missed the one exact hour."""
+    posted = _run_main_at(monkeypatch, real_datetime(2026, 8, 24, 12, 30))  # same Monday, hours later
+    assert len(posted) == 1
+    assert "Week 35-2026" in posted[0]["text"]
+
+
+def test_post_oncall_catches_up_the_next_day_if_the_whole_target_day_was_missed(monkeypatch):
+    posted = _run_main_at(monkeypatch, real_datetime(2026, 8, 25, 9, 0))  # Tuesday - Monday entirely missed
+    assert len(posted) == 1
+    assert "Week 35-2026" in posted[0]["text"]
+
+
+def test_post_oncall_skips_duplicate_when_already_posted(monkeypatch):
+    posted = _run_main_at(
+        monkeypatch,
+        real_datetime(2026, 8, 24, 12, 30),
+        history_messages=[{"text": "some earlier post with Week 35-2026 in it"}],
+    )
+    assert posted == []
