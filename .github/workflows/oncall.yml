@@ -13,6 +13,15 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch: {}
 
+# Hourly runs mean two invocations can land close together if GitHub delays
+# one into the next hour's slot. Without this, both could read Slack history
+# before either has posted and both decide "not yet announced" - queuing
+# (not canceling) means the second run always sees the first one's post via
+# already_announced() and skips, instead of racing it.
+concurrency:
+  group: post-oncall
+  cancel-in-progress: false
+
 jobs:
   post:
     runs-on: ubuntu-latest

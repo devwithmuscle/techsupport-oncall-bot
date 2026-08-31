@@ -8,6 +8,12 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch: {}
 
+# See oncall.yml for why: serializes overlapping runs so a race can't
+# double-DM.
+concurrency:
+  group: oncall-reminder
+  cancel-in-progress: false
+
 jobs:
   remind:
     runs-on: ubuntu-latest
