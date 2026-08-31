@@ -59,7 +59,7 @@ def _run_main_at(monkeypatch, when, history_messages=None):
     posted = []
 
     def fake_get(url, headers, params, timeout):
-        return FakeResponse({"ok": True, "messages": history_messages or []})
+        return FakeResponse({"ok": True, "messages": history_messages or [], "response_metadata": {"next_cursor": ""}})
 
     def fake_post(url, headers, json, timeout):
         if url.endswith("conversations.open"):

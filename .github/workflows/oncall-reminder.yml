@@ -8,10 +8,11 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch: {}
 
-# See oncall.yml for why: serializes overlapping runs so a race can't
+# See oncall.yml for why: serializes overlapping runs (scoped by ref, so a
+# feature-branch test run can't delay the real one on main) so a race can't
 # double-DM.
 concurrency:
-  group: oncall-reminder
+  group: oncall-reminder-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -22,7 +23,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: pip install requests
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
       - run: python oncall_reminder.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}

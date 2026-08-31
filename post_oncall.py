@@ -3,8 +3,7 @@ from datetime import datetime, time
 
 from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range
 from slack_utils import (
-    already_announced,
-    is_due,
+    due_and_unannounced,
     local_now,
     post_message,
     resolve_channel_id,
@@ -23,12 +22,19 @@ def build_message(today):
     # Deliberately no @channel/@here here - this posts every Monday and a
     # broad ping every week trains people to mute or ignore it. Tagging the
     # on-call person directly is enough; anyone else can check the channel.
+    #
+    # The trailing "_Week N-YYYY_" line is the dedup marker already_announced()
+    # scans for - kept as plain visible text, just de-emphasized, so a human
+    # reading raw message history can still see why a duplicate was or
+    # wasn't sent instead of it looking like arbitrary noise in the headline.
     return (
-        f":calendar: *Tech Support On-Call Schedule - {week_marker(week_start)}*\n"
+        f":calendar: *Tech Support On-Call Schedule*\n"
         f"{week_start.strftime('%A, %b %d')} - {week_end.strftime('%A, %b %d')}\n"
         f"\n"
         f"This week: <@{current['slack_user_id']}>\n"
-        f"Next week: {nxt['name']}"
+        f"Next week: {nxt['name']}\n"
+        f"\n"
+        f"_{week_marker(week_start)}_"
     )
 
 
@@ -48,12 +54,8 @@ def main():
     if not is_manual_run:
         week_start, _ = get_week_range(today)
         target_moment = datetime.combine(week_start, time(TARGET_LOCAL_HOUR, 0))
-        if not is_due(LOCAL_TZ, target_moment):
-            print(f"Not due until {target_moment} {LOCAL_TZ}, skipping.")
-            return
-        marker = week_marker(week_start)
-        if already_announced(token, CHANNEL, marker):
-            print("Already posted for this rotation week, skipping duplicate.")
+        if not due_and_unannounced(token, LOCAL_TZ, target_moment, CHANNEL, week_marker(week_start)):
+            print(f"Not due, or already posted for this rotation week ({target_moment} {LOCAL_TZ}), skipping.")
             return
     else:
         print("Manual trigger detected - posting immediately, skipping time gate.")

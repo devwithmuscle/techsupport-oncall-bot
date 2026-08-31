@@ -2,7 +2,7 @@ import os
 from datetime import datetime, time, timedelta
 
 from oncall_config import LOCAL_TZ, get_person_for_week, get_week_start
-from slack_utils import already_announced, is_due, local_now, open_dm, post_message, week_marker
+from slack_utils import due_and_unannounced, local_now, open_dm, post_message, week_marker
 
 TARGET_LOCAL_HOUR = 8  # 08:00 local time on Friday, or ASAP after if a run was missed
 
@@ -14,20 +14,24 @@ def get_next_monday(today):
 
 
 def build_message(upcoming_monday, upcoming_sunday):
+    # See post_oncall.py's build_message for why the marker is a
+    # de-emphasized trailing line rather than baked into the headline.
     return (
-        f":calendar: *Tech Support On-Call Schedule - {week_marker(upcoming_monday)}*\n"
+        f":calendar: *Tech Support On-Call Schedule*\n"
         f"{upcoming_monday.strftime('%A, %b %d')} - {upcoming_sunday.strftime('%A, %b %d')}\n"
         f"\n"
-        f"You're on call starting Monday."
+        f"You're on call starting Monday.\n"
+        f"\n"
+        f"_{week_marker(upcoming_monday)}_"
     )
 
 
-def send_reminder_for(token, target_monday):
-    """Sends (and returns True) if target_monday's reminder is unsent; False if a duplicate."""
+def send_reminder_for(token, target_monday, target_moment):
+    """Sends target_monday's reminder unless it's not due yet or was already sent."""
     marker = week_marker(target_monday)
     person = get_person_for_week(target_monday)
     dm_channel = open_dm(token, person["slack_user_id"])
-    if already_announced(token, dm_channel, marker, limit=10):
+    if not due_and_unannounced(token, LOCAL_TZ, target_moment, dm_channel, marker):
         return False
     upcoming_sunday = target_monday + timedelta(days=6)
     post_message(token, dm_channel, build_message(target_monday, upcoming_sunday))
@@ -42,7 +46,12 @@ def main():
 
     if is_manual_run:
         print("Manual trigger detected - sending immediately, skipping time gate.")
-        send_reminder_for(token, get_next_monday(today))
+        target_monday = get_next_monday(today)
+        person = get_person_for_week(target_monday)
+        dm_channel = open_dm(token, person["slack_user_id"])
+        upcoming_sunday = target_monday + timedelta(days=6)
+        post_message(token, dm_channel, build_message(target_monday, upcoming_sunday))
+        print(f"DM sent to {person['name']}")
         return
 
     # A pending reminder can be for one of two weeks on any given day:
@@ -58,9 +67,7 @@ def main():
     for candidate_monday in (this_week_monday, this_week_monday + timedelta(days=7)):
         target_friday = candidate_monday - timedelta(days=3)
         target_moment = datetime.combine(target_friday, time(TARGET_LOCAL_HOUR, 0))
-        if not is_due(LOCAL_TZ, target_moment):
-            continue
-        if send_reminder_for(token, candidate_monday):
+        if send_reminder_for(token, candidate_monday, target_moment):
             return
     print("Nothing due, skipping.")
 
