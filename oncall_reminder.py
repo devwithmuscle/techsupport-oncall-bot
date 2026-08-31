@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, time, timedelta
 
-from oncall_config import LOCAL_TZ, get_person_for_week
+from oncall_config import LOCAL_TZ, get_person_for_week, get_week_start
 from slack_utils import already_announced, is_due, local_now, open_dm, post_message, week_marker
 
 TARGET_LOCAL_HOUR = 8  # 08:00 local time on Friday, or ASAP after if a run was missed
@@ -22,31 +22,47 @@ def build_message(upcoming_monday, upcoming_sunday):
     )
 
 
+def send_reminder_for(token, target_monday):
+    """Sends (and returns True) if target_monday's reminder is unsent; False if a duplicate."""
+    marker = week_marker(target_monday)
+    person = get_person_for_week(target_monday)
+    dm_channel = open_dm(token, person["slack_user_id"])
+    if already_announced(token, dm_channel, marker, limit=10):
+        return False
+    upcoming_sunday = target_monday + timedelta(days=6)
+    post_message(token, dm_channel, build_message(target_monday, upcoming_sunday))
+    print(f"DM sent to {person['name']} for {marker}")
+    return True
+
+
 def main():
     is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     token = os.environ["SLACK_BOT_TOKEN"]
     today = local_now(LOCAL_TZ).date()
 
-    upcoming_monday = get_next_monday(today)
-    upcoming_sunday = upcoming_monday + timedelta(days=6)
-    person = get_person_for_week(upcoming_monday)
-    dm_channel = open_dm(token, person["slack_user_id"])
+    if is_manual_run:
+        print("Manual trigger detected - sending immediately, skipping time gate.")
+        send_reminder_for(token, get_next_monday(today))
+        return
 
-    if not is_manual_run:
-        target_friday = upcoming_monday - timedelta(days=3)
+    # A pending reminder can be for one of two weeks on any given day:
+    #  - this week's own reminder, if its trigger Friday (always in the
+    #    past by the time we're inside this week, even on a Monday) never
+    #    fired - without this, the moment the target week's Monday arrives,
+    #    get_next_monday() jumps to the *following* week and that reminder
+    #    is lost for good, even though the on-call handoff is happening
+    #    that very day.
+    #  - next week's reminder, once this week's Friday target has arrived.
+    # Check the older one first so a multi-week gap catches up in order.
+    this_week_monday = get_week_start(today)
+    for candidate_monday in (this_week_monday, this_week_monday + timedelta(days=7)):
+        target_friday = candidate_monday - timedelta(days=3)
         target_moment = datetime.combine(target_friday, time(TARGET_LOCAL_HOUR, 0))
         if not is_due(LOCAL_TZ, target_moment):
-            print(f"Not due until {target_moment} {LOCAL_TZ}, skipping.")
+            continue
+        if send_reminder_for(token, candidate_monday):
             return
-        marker = week_marker(upcoming_monday)
-        if already_announced(token, dm_channel, marker, limit=10):
-            print("Already sent reminder for this upcoming week, skipping duplicate.")
-            return
-    else:
-        print("Manual trigger detected - sending immediately, skipping time gate.")
-
-    post_message(token, dm_channel, build_message(upcoming_monday, upcoming_sunday))
-    print(f"DM sent to {person['name']}")
+    print("Nothing due, skipping.")
 
 
 if __name__ == "__main__":

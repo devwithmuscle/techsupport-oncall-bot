@@ -39,8 +39,8 @@ def build_topic(today):
 
 def main():
     # Manual runs (workflow_dispatch) post immediately so testing does not
-    # require waiting for the exact local hour. Only the real scheduled
-    # Monday trigger respects the local-time gate.
+    # require waiting for the target moment. Scheduled runs (hourly, every
+    # day) respect the due-gate below and self-heal via already_announced().
     is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     today = local_now(LOCAL_TZ).date()
     token = os.environ["SLACK_BOT_TOKEN"]
