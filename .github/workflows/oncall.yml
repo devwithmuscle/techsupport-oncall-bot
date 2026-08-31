@@ -1,8 +1,16 @@
 name: Post weekly on-call
 
 on:
+  # Runs hourly, every day (not just Monday). GitHub's schedule trigger is
+  # best-effort and can silently drop every attempt in a narrow window - it
+  # did exactly that on 2026-08-31, skipping all four Monday 3-6 UTC slots.
+  # post_oncall.py itself decides whether it's actually due (past Monday
+  # 07:00 Asia/Beirut and not yet posted this rotation week) and dedups via
+  # Slack channel history, so this wide schedule just maximizes the chances
+  # that *some* run actually executes and catches up - same day if delayed,
+  # next day if the whole target day was dropped.
   schedule:
-    - cron: '0 3-6 * * 1'
+    - cron: '0 * * * *'
   workflow_dispatch: {}
 
 jobs:

@@ -1,10 +1,11 @@
 import os
-from datetime import date
+from datetime import datetime, time
 
 from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range
 from slack_utils import (
     already_announced,
-    is_target_local_hour,
+    is_due,
+    local_now,
     post_message,
     resolve_channel_id,
     set_channel_topic,
@@ -12,7 +13,7 @@ from slack_utils import (
 )
 
 CHANNEL = "#tech-support"
-TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday
+TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday, or ASAP after if a run was missed
 
 
 def build_message(today):
@@ -41,14 +42,15 @@ def main():
     # require waiting for the exact local hour. Only the real scheduled
     # Monday trigger respects the local-time gate.
     is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    today = date.today()
+    today = local_now(LOCAL_TZ).date()
     token = os.environ["SLACK_BOT_TOKEN"]
 
     if not is_manual_run:
-        if not is_target_local_hour(LOCAL_TZ, TARGET_LOCAL_HOUR):
-            print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet, skipping.")
-            return
         week_start, _ = get_week_range(today)
+        target_moment = datetime.combine(week_start, time(TARGET_LOCAL_HOUR, 0))
+        if not is_due(LOCAL_TZ, target_moment):
+            print(f"Not due until {target_moment} {LOCAL_TZ}, skipping.")
+            return
         marker = week_marker(week_start)
         if already_announced(token, CHANNEL, marker):
             print("Already posted for this rotation week, skipping duplicate.")

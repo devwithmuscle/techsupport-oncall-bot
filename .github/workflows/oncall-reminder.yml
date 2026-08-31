@@ -1,8 +1,11 @@
 name: DM upcoming on-call reminder
 
 on:
+  # Runs hourly, every day - see oncall.yml for why. oncall_reminder.py
+  # decides whether it's actually due (past Friday 08:00 Asia/Beirut for the
+  # upcoming rotation week and not yet sent) and dedups via DM history.
   schedule:
-    - cron: '0 4-7 * * 5'
+    - cron: '0 * * * *'
   workflow_dispatch: {}
 
 jobs:

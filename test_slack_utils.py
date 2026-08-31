@@ -20,24 +20,50 @@ class FakeResponse:
         return self._payload
 
 
-def test_is_target_local_hour_true(monkeypatch):
+def test_is_due_true_at_exact_target(monkeypatch):
     class FakeDateTime:
         @staticmethod
         def now(tz):
-            return real_datetime(2026, 8, 14, 8, 30, tzinfo=tz)
+            return real_datetime(2026, 8, 14, 8, 0, tzinfo=tz)
 
     monkeypatch.setattr(su, "datetime", FakeDateTime)
-    assert su.is_target_local_hour("UTC", 8) is True
+    assert su.is_due("UTC", real_datetime(2026, 8, 14, 8, 0)) is True
 
 
-def test_is_target_local_hour_false_outside_window(monkeypatch):
+def test_is_due_true_when_run_fires_late(monkeypatch):
+    """A run hours after the target moment still counts as due - the whole
+    point of the catch-up gate is that lateness doesn't mean skip forever."""
+
     class FakeDateTime:
         @staticmethod
         def now(tz):
-            return real_datetime(2026, 8, 14, 9, 30, tzinfo=tz)
+            return real_datetime(2026, 8, 14, 12, 30, tzinfo=tz)
 
     monkeypatch.setattr(su, "datetime", FakeDateTime)
-    assert su.is_target_local_hour("UTC", 8) is False
+    assert su.is_due("UTC", real_datetime(2026, 8, 14, 8, 0)) is True
+
+
+def test_is_due_true_when_target_day_was_entirely_missed(monkeypatch):
+    """A run a full day+ after the target moment (e.g. every scheduled slot
+    on the target day got dropped) still catches up."""
+
+    class FakeDateTime:
+        @staticmethod
+        def now(tz):
+            return real_datetime(2026, 8, 15, 9, 0, tzinfo=tz)
+
+    monkeypatch.setattr(su, "datetime", FakeDateTime)
+    assert su.is_due("UTC", real_datetime(2026, 8, 14, 8, 0)) is True
+
+
+def test_is_due_false_before_target(monkeypatch):
+    class FakeDateTime:
+        @staticmethod
+        def now(tz):
+            return real_datetime(2026, 8, 14, 7, 59, tzinfo=tz)
+
+    monkeypatch.setattr(su, "datetime", FakeDateTime)
+    assert su.is_due("UTC", real_datetime(2026, 8, 14, 8, 0)) is False
 
 
 def test_already_announced_true_when_marker_present(monkeypatch):

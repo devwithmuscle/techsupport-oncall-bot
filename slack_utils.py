@@ -2,9 +2,15 @@
 Shared Slack helpers for post_oncall.py and oncall_reminder.py.
 
 Both scripts run on the same pattern: GitHub's `schedule` trigger is
-best-effort and can fire late or repeat across an hourly retry window, so
-each script gates on the exact local target hour and checks recent channel
-history for a marker it already sent before posting again.
+best-effort - it can fire late, get skipped entirely during periods of high
+load, or (as observed 2026-08-31) drop every attempt in a scheduled window
+and only fire once, hours later. There is no GitHub-side retry or backfill
+for a missed schedule, so each script runs hourly, every day, and instead of
+gating on an exact local hour it gates on "has the target moment already
+passed", then checks recent channel history for a marker it already sent
+before posting. That combination means any run that actually executes -
+whenever it executes, even a day or more late - catches up and posts,
+instead of silently skipping forever because it missed one exact hour.
 """
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -12,10 +18,23 @@ from zoneinfo import ZoneInfo
 import requests
 
 
-def is_target_local_hour(local_tz, target_hour):
-    """True only during the target local hour (handles DST via zoneinfo)."""
-    local_now = datetime.now(ZoneInfo(local_tz))
-    return local_now.hour == target_hour
+def local_now(local_tz):
+    """Current time in the given local timezone."""
+    return datetime.now(ZoneInfo(local_tz))
+
+
+def is_due(local_tz, target_local_dt):
+    """
+    True once local time has reached or passed target_local_dt (a naive
+    datetime interpreted in local_tz).
+
+    Stays true on every run after the target moment - the caller's own
+    already_announced() dedup check is what stops a repeat post, not this
+    gate. That's what makes a late or fully-missed scheduled run self-heal
+    on the next run that actually executes, rather than requiring the run to
+    land in one exact hour.
+    """
+    return local_now(local_tz) >= target_local_dt.replace(tzinfo=ZoneInfo(local_tz))
 
 
 def week_marker(week_start):

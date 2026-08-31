@@ -1,10 +1,10 @@
 import os
-from datetime import date, timedelta
+from datetime import datetime, time, timedelta
 
 from oncall_config import LOCAL_TZ, get_person_for_week
-from slack_utils import already_announced, is_target_local_hour, open_dm, post_message, week_marker
+from slack_utils import already_announced, is_due, local_now, open_dm, post_message, week_marker
 
-TARGET_LOCAL_HOUR = 8  # 08:00 local time on Friday
+TARGET_LOCAL_HOUR = 8  # 08:00 local time on Friday, or ASAP after if a run was missed
 
 
 def get_next_monday(today):
@@ -25,7 +25,7 @@ def build_message(upcoming_monday, upcoming_sunday):
 def main():
     is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     token = os.environ["SLACK_BOT_TOKEN"]
-    today = date.today()
+    today = local_now(LOCAL_TZ).date()
 
     upcoming_monday = get_next_monday(today)
     upcoming_sunday = upcoming_monday + timedelta(days=6)
@@ -33,8 +33,10 @@ def main():
     dm_channel = open_dm(token, person["slack_user_id"])
 
     if not is_manual_run:
-        if not is_target_local_hour(LOCAL_TZ, TARGET_LOCAL_HOUR):
-            print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet, skipping.")
+        target_friday = upcoming_monday - timedelta(days=3)
+        target_moment = datetime.combine(target_friday, time(TARGET_LOCAL_HOUR, 0))
+        if not is_due(LOCAL_TZ, target_moment):
+            print(f"Not due until {target_moment} {LOCAL_TZ}, skipping.")
             return
         marker = week_marker(upcoming_monday)
         if already_announced(token, dm_channel, marker, limit=10):
