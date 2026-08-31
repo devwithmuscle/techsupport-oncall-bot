@@ -1,10 +1,10 @@
 import os
-from datetime import date
+from datetime import datetime, time
 
 from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range
 from slack_utils import (
-    already_announced,
-    is_target_local_hour,
+    due_and_unannounced,
+    local_now,
     post_message,
     resolve_channel_id,
     set_channel_topic,
@@ -12,7 +12,7 @@ from slack_utils import (
 )
 
 CHANNEL = "#tech-support"
-TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday
+TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday, or ASAP after if a run was missed
 
 
 def build_message(today):
@@ -22,12 +22,19 @@ def build_message(today):
     # Deliberately no @channel/@here here - this posts every Monday and a
     # broad ping every week trains people to mute or ignore it. Tagging the
     # on-call person directly is enough; anyone else can check the channel.
+    #
+    # The trailing "_Week N-YYYY_" line is the dedup marker already_announced()
+    # scans for - kept as plain visible text, just de-emphasized, so a human
+    # reading raw message history can still see why a duplicate was or
+    # wasn't sent instead of it looking like arbitrary noise in the headline.
     return (
-        f":calendar: *Tech Support On-Call Schedule - {week_marker(week_start)}*\n"
+        f":calendar: *Tech Support On-Call Schedule*\n"
         f"{week_start.strftime('%A, %b %d')} - {week_end.strftime('%A, %b %d')}\n"
         f"\n"
         f"This week: <@{current['slack_user_id']}>\n"
-        f"Next week: {nxt['name']}"
+        f"Next week: {nxt['name']}\n"
+        f"\n"
+        f"_{week_marker(week_start)}_"
     )
 
 
@@ -38,20 +45,17 @@ def build_topic(today):
 
 def main():
     # Manual runs (workflow_dispatch) post immediately so testing does not
-    # require waiting for the exact local hour. Only the real scheduled
-    # Monday trigger respects the local-time gate.
+    # require waiting for the target moment. Scheduled runs (every 3 hours,
+    # every day) respect the due-gate below and self-heal via due_and_unannounced().
     is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    today = date.today()
+    today = local_now(LOCAL_TZ).date()
     token = os.environ["SLACK_BOT_TOKEN"]
 
     if not is_manual_run:
-        if not is_target_local_hour(LOCAL_TZ, TARGET_LOCAL_HOUR):
-            print(f"Not {TARGET_LOCAL_HOUR}:00 {LOCAL_TZ} yet, skipping.")
-            return
         week_start, _ = get_week_range(today)
-        marker = week_marker(week_start)
-        if already_announced(token, CHANNEL, marker):
-            print("Already posted for this rotation week, skipping duplicate.")
+        target_moment = datetime.combine(week_start, time(TARGET_LOCAL_HOUR, 0))
+        if not due_and_unannounced(token, LOCAL_TZ, target_moment, CHANNEL, week_marker(week_start)):
+            print(f"Not due, or already posted for this rotation week ({target_moment} {LOCAL_TZ}), skipping.")
             return
     else:
         print("Manual trigger detected - posting immediately, skipping time gate.")

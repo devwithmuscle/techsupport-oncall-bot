@@ -1,9 +1,34 @@
 name: Post weekly on-call
 
 on:
+  # Runs every 3 hours, every day (not just Monday). GitHub's schedule
+  # trigger is best-effort and can silently drop every attempt in a narrow
+  # window - it did exactly that on 2026-08-31, skipping all four Monday
+  # 3-6 UTC slots. post_oncall.py itself decides whether it's actually due
+  # (past Monday 07:00 Asia/Beirut and not yet posted this rotation week)
+  # and dedups via Slack channel history, so this wide schedule just
+  # maximizes the chances that *some* run actually executes and catches up -
+  # same day if delayed, next day if the whole target day was dropped.
+  #
+  # Every 3 hours (not hourly) because this is a private repo: hourly x 2
+  # workflows would burn ~1,460 Actions minutes/month, ~73% of the whole
+  # account's 2,000 min/month free quota, on this bot alone. Every 3 hours
+  # cuts that to ~24% while only widening worst-case delay from 1h to 3h -
+  # the catch-up guarantee itself doesn't depend on how often this checks.
   schedule:
-    - cron: '0 3-6 * * 1'
+    - cron: '0 */3 * * *'
   workflow_dispatch: {}
+
+# Hourly runs mean two invocations can land close together if GitHub delays
+# one into the next hour's slot. Without this, both could read Slack history
+# before either has posted and both decide "not yet announced" - queuing
+# (not canceling) means the second run always sees the first one's post via
+# already_announced() and skips, instead of racing it. Scoped by ref so a
+# manual workflow_dispatch test run on a feature branch can't queue behind
+# (and delay) the real scheduled run on main, or vice versa.
+concurrency:
+  group: post-oncall-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   post:
@@ -13,7 +38,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: pip install requests
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
       - run: python post_oncall.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}

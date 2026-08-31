@@ -2,9 +2,15 @@
 Shared Slack helpers for post_oncall.py and oncall_reminder.py.
 
 Both scripts run on the same pattern: GitHub's `schedule` trigger is
-best-effort and can fire late or repeat across an hourly retry window, so
-each script gates on the exact local target hour and checks recent channel
-history for a marker it already sent before posting again.
+best-effort - it can fire late, get skipped entirely during periods of high
+load, or (as observed 2026-08-31) drop every attempt in a scheduled window
+and only fire once, hours later. There is no GitHub-side retry or backfill
+for a missed schedule, so each script runs every 3 hours, every day, and instead of
+gating on an exact local hour it gates on "has the target moment already
+passed", then checks recent channel history for a marker it already sent
+before posting. That combination means any run that actually executes -
+whenever it executes, even a day or more late - catches up and posts,
+instead of silently skipping forever because it missed one exact hour.
 """
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -12,10 +18,23 @@ from zoneinfo import ZoneInfo
 import requests
 
 
-def is_target_local_hour(local_tz, target_hour):
-    """True only during the target local hour (handles DST via zoneinfo)."""
-    local_now = datetime.now(ZoneInfo(local_tz))
-    return local_now.hour == target_hour
+def local_now(local_tz):
+    """Current time in the given local timezone."""
+    return datetime.now(ZoneInfo(local_tz))
+
+
+def is_due(local_tz, target_local_dt):
+    """
+    True once local time has reached or passed target_local_dt (a naive
+    datetime interpreted in local_tz).
+
+    Stays true on every run after the target moment - the caller's own
+    already_announced() dedup check is what stops a repeat post, not this
+    gate. That's what makes a late or fully-missed scheduled run self-heal
+    on the next run that actually executes, rather than requiring the run to
+    land in one exact hour.
+    """
+    return local_now(local_tz) >= target_local_dt.replace(tzinfo=ZoneInfo(local_tz))
 
 
 def week_marker(week_start):
@@ -32,26 +51,64 @@ def week_marker(week_start):
     return f"Week {iso.week}-{iso.year}"
 
 
-def already_announced(token, channel_id, marker, limit=20):
+def already_announced(token, channel_id, marker, since):
     """
-    Checks a channel/DM's recent history for `marker`, so a delayed or
-    repeated cron run doesn't send a duplicate message.
+    Checks a channel/DM's history since `since` (a timezone-aware datetime -
+    typically the gate's own target_moment, so this scans exactly the window
+    in which our own post could exist) for `marker`, paginating through all
+    of it rather than a fixed-size page.
+
+    A fixed page (e.g. "last 20 messages") stops being a reliable proxy for
+    "did I already post this" once the due window can stay open for up to a
+    week: a busy channel can scroll the marker off page 1 well within that
+    time, already_announced() then wrongly says "no", and the caller reposts
+    - every subsequent scheduled run, for as long as the channel stays busy.
+    Anchoring to `since` instead of a page count keeps the scan correct
+    regardless of channel volume.
 
     Fails open (returns False) if the history can't be checked - a rare
     duplicate is a smaller problem than a rare silent gap.
     """
-    resp = requests.get(
-        "https://slack.com/api/conversations.history",
-        headers={"Authorization": f"Bearer {token}"},
-        params={"channel": channel_id, "limit": limit},
-        timeout=10,
-    )
-    result = resp.json()
-    if not result.get("ok"):
-        print(f"Warning: could not check history ({result.get('error')}), proceeding.")
-        return False
+    oldest = since.timestamp()
+    cursor = None
+    while True:
+        params = {"channel": channel_id, "limit": 200, "oldest": oldest}
+        if cursor:
+            params["cursor"] = cursor
+        resp = requests.get(
+            "https://slack.com/api/conversations.history",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+            timeout=10,
+        )
+        result = resp.json()
+        if not result.get("ok"):
+            print(f"Warning: could not check history ({result.get('error')}), proceeding.")
+            return False
 
-    return any(marker in msg.get("text", "") for msg in result.get("messages", []))
+        if any(marker in msg.get("text", "") for msg in result.get("messages", [])):
+            return True
+
+        cursor = result.get("response_metadata", {}).get("next_cursor")
+        if not cursor:
+            return False
+
+
+def due_and_unannounced(token, local_tz, target_local_dt, channel_id, marker):
+    """
+    True only if target_local_dt has passed and `marker` hasn't been posted
+    to channel_id since then.
+
+    Both post_oncall.py and oncall_reminder.py want exactly this combined
+    check - centralizing it here means a future fix to the gate (like the
+    catch-up logic itself) only has to happen in one place. Duplicated logic
+    across the two scripts is exactly where the Fri->Mon catch-up gap hid
+    before it was caught in review.
+    """
+    if not is_due(local_tz, target_local_dt):
+        return False
+    since = target_local_dt.replace(tzinfo=ZoneInfo(local_tz))
+    return not already_announced(token, channel_id, marker, since=since)
 
 
 def open_dm(token, user_id):
