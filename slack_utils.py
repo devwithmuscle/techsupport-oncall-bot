@@ -5,7 +5,7 @@ Both scripts run on the same pattern: GitHub's `schedule` trigger is
 best-effort - it can fire late, get skipped entirely during periods of high
 load, or (as observed 2026-08-31) drop every attempt in a scheduled window
 and only fire once, hours later. There is no GitHub-side retry or backfill
-for a missed schedule, so each script runs hourly, every day, and instead of
+for a missed schedule, so each script runs every 3 hours, every day, and instead of
 gating on an exact local hour it gates on "has the target moment already
 passed", then checks recent channel history for a marker it already sent
 before posting. That combination means any run that actually executes -
@@ -62,7 +62,7 @@ def already_announced(token, channel_id, marker, since):
     "did I already post this" once the due window can stay open for up to a
     week: a busy channel can scroll the marker off page 1 well within that
     time, already_announced() then wrongly says "no", and the caller reposts
-    - every subsequent hourly run, for as long as the channel stays busy.
+    - every subsequent scheduled run, for as long as the channel stays busy.
     Anchoring to `since` instead of a page count keeps the scan correct
     regardless of channel volume.
 
