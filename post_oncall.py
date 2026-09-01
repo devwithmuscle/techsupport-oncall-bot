@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, time
 
-from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range
+from oncall_config import LOCAL_TZ, get_current_and_next, get_week_range, resolve_team
 from slack_utils import (
     due_and_unannounced,
     local_now,
@@ -15,8 +15,8 @@ CHANNEL = "#tech-support"
 TARGET_LOCAL_HOUR = 7  # 07:00 local time on Monday, or ASAP after if a run was missed
 
 
-def build_message(today):
-    current, nxt = get_current_and_next(today)
+def build_message(today, team=None):
+    current, nxt = get_current_and_next(today, team)
     week_start, week_end = get_week_range(today)
 
     # Deliberately no @channel/@here here - this posts every Monday and a
@@ -38,8 +38,8 @@ def build_message(today):
     )
 
 
-def build_topic(today):
-    current, _ = get_current_and_next(today)
+def build_topic(today, team=None):
+    current, _ = get_current_and_next(today, team)
     return f"On-call: {current['name']}"
 
 
@@ -74,11 +74,15 @@ def main():
     else:
         print("force=true - posting immediately, skipping the due and duplicate checks.")
 
-    post_message(token, channel_id, build_message(today))
+    # Resolved after the gate so a normal "nothing to do" run doesn't spend
+    # Slack API calls fetching a roster it isn't going to use.
+    team = resolve_team(token)
+
+    post_message(token, channel_id, build_message(today, team))
     print("Posted successfully")
 
     try:
-        set_channel_topic(token, channel_id, build_topic(today))
+        set_channel_topic(token, channel_id, build_topic(today, team))
         print("Channel topic updated")
     except Exception as e:
         # Best-effort - a broken topic update should never fail the run or

@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, time, timedelta
 
-from oncall_config import LOCAL_TZ, get_person_for_week, get_week_start
+from oncall_config import LOCAL_TZ, get_person_for_week, get_week_start, resolve_team
 from slack_utils import due_and_unannounced, local_now, open_dm, post_message, week_marker
 
 TARGET_LOCAL_HOUR = 8  # 08:00 local time on Friday, or ASAP after if a run was missed
@@ -26,10 +26,10 @@ def build_message(upcoming_monday, upcoming_sunday):
     )
 
 
-def send_reminder_for(token, target_monday, target_moment):
+def send_reminder_for(token, target_monday, target_moment, team=None):
     """Sends target_monday's reminder unless it's not due yet or was already sent."""
     marker = week_marker(target_monday)
-    person = get_person_for_week(target_monday)
+    person = get_person_for_week(target_monday, team)
     dm_channel = open_dm(token, person["slack_user_id"])
     if not due_and_unannounced(token, LOCAL_TZ, target_moment, dm_channel, marker):
         return False
@@ -48,10 +48,15 @@ def main():
     token = os.environ["SLACK_BOT_TOKEN"]
     today = local_now(LOCAL_TZ).date()
 
+    # Unlike post_oncall.py, this can't defer resolving the roster until after
+    # the gate: it needs to know who's on call to find the DM to check in the
+    # first place.
+    team = resolve_team(token)
+
     if is_forced:
         print("force=true - sending immediately, skipping the due and duplicate checks.")
         target_monday = get_next_monday(today)
-        person = get_person_for_week(target_monday)
+        person = get_person_for_week(target_monday, team)
         dm_channel = open_dm(token, person["slack_user_id"])
         upcoming_sunday = target_monday + timedelta(days=6)
         post_message(token, dm_channel, build_message(target_monday, upcoming_sunday))
@@ -71,7 +76,7 @@ def main():
     for candidate_monday in (this_week_monday, this_week_monday + timedelta(days=7)):
         target_friday = candidate_monday - timedelta(days=3)
         target_moment = datetime.combine(target_friday, time(TARGET_LOCAL_HOUR, 0))
-        if send_reminder_for(token, candidate_monday, target_moment):
+        if send_reminder_for(token, candidate_monday, target_moment, team):
             return
     print("Nothing due, skipping.")
 

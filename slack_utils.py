@@ -138,6 +138,70 @@ def due_and_unannounced(token, local_tz, target_local_dt, channel_id, marker):
     return not already_announced(token, channel_id, marker, since=since)
 
 
+def _slack_get(token, method, params=None):
+    resp = requests.get(
+        f"https://slack.com/api/{method}",
+        headers={"Authorization": f"Bearer {token}"},
+        params=params or {},
+        timeout=10,
+    )
+    result = resp.json()
+    if not result.get("ok"):
+        detail = ""
+        if result.get("needed") or result.get("provided"):
+            detail = f" needed={result.get('needed')!r} provided={result.get('provided')!r}"
+        raise Exception(f"Slack API error ({method}): {result.get('error')}.{detail}")
+    return result
+
+
+def get_usergroup_members(token, handle):
+    """
+    Resolves a Slack user group handle (e.g. "tech-support-oncall", with or
+    without a leading @) to a rotation roster:
+    [{"name": ..., "slack_user_id": ...}, ...]
+
+    Ordered by Slack user ID. The order has to come from somewhere
+    deterministic - Slack user groups are an unordered set, and the order
+    usergroups.users.list happens to return is not guaranteed stable - so
+    sorting by ID means the rotation is reproducible from one run to the
+    next. It also means a person keeps their slot when someone else's
+    display name changes.
+
+    Requires the `usergroups:read` and `users:read` bot scopes.
+    """
+    handle = handle.lstrip("@")
+
+    groups = _slack_get(token, "usergroups.list")["usergroups"]
+    match = next((g for g in groups if g.get("handle") == handle), None)
+    if match is None:
+        available = ", ".join(sorted(g.get("handle", "?") for g in groups)) or "(none)"
+        raise Exception(
+            f"Slack user group {handle!r} not found. Available handles: {available}"
+        )
+
+    user_ids = _slack_get(
+        token, "usergroups.users.list", {"usergroup": match["id"]}
+    ).get("users", [])
+    if not user_ids:
+        # Posting "nobody is on call" is worse than failing and retrying.
+        raise Exception(
+            f"Slack user group {handle!r} has no members - refusing to build an "
+            f"empty rotation."
+        )
+
+    roster = []
+    for user_id in sorted(user_ids):
+        profile = _slack_get(token, "users.info", {"user": user_id})["user"]
+        name = (
+            profile.get("profile", {}).get("real_name")
+            or profile.get("real_name")
+            or profile.get("name")
+            or user_id
+        )
+        roster.append({"name": name, "slack_user_id": user_id})
+    return roster
+
+
 def open_dm(token, user_id):
     resp = requests.post(
         "https://slack.com/api/conversations.open",

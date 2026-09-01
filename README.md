@@ -17,6 +17,7 @@ Slack Web API.
 - [How it works](#how-it-works)
 - [Why it's built this way (the reliability design)](#why-its-built-this-way-the-reliability-design)
 - [Rotation configuration](#rotation-configuration)
+- [Roster from a Slack user group](#roster-from-a-slack-user-group)
 - [Repo layout](#repo-layout)
 - [Setup](#setup)
 - [Running locally](#running-locally)
@@ -228,9 +229,16 @@ OVERRIDES = [
 LOCAL_TZ = "Asia/Beirut"
 ```
 
-- **`TEAM`** — the rotation order. Adding, removing, or reordering people
-  changes who's on call for every future week (past weeks are unaffected,
-  since the rotation is computed from `ROTATION_START`, not stored).
+- **`ONCALL_USERGROUP`** — set this to a Slack user group handle (e.g.
+  `"tech-support-oncall"`) and the roster is read **live from Slack on every
+  run**: people join or leave the rotation by being added to or removed from
+  that group, with no code change, no PR, no deploy. Leave it `None` to use
+  the static `TEAM` list below. See
+  [Roster from a Slack user group](#roster-from-a-slack-user-group).
+- **`TEAM`** — the rotation order, used when `ONCALL_USERGROUP` is `None`.
+  Adding, removing, or reordering people changes who's on call for every
+  future week (past weeks are unaffected, since the rotation is computed
+  from `ROTATION_START`, not stored).
 - **`ROTATION_START`** — the Monday of the first tracked rotation week, and
   who was on call that week. Every other week's person is computed as
   `TEAM[weeks_since_start % len(TEAM)]` — a pure round-robin, no state
@@ -249,6 +257,77 @@ LOCAL_TZ = "Asia/Beirut"
   `post_oncall.py` targets 07:00 on Monday, `oncall_reminder.py` targets
   08:00 on the preceding Friday. Change these directly in the scripts if the
   team wants a different time of day.
+
+## Roster from a Slack user group
+
+By default the rotation lives in `TEAM` in `oncall_config.py`, so a joiner or
+leaver means editing the repo. Setting `ONCALL_USERGROUP` instead reads the
+roster live from a Slack user group on every run — after that, team changes
+happen entirely in Slack and this repo never needs touching for them.
+
+### Enabling it
+
+**1. Create the user group in Slack** (Slack → People → User groups → Create).
+Give it a handle like `tech-support-oncall` and add the people in the
+rotation. *Note: user groups require a paid Slack plan.*
+
+**2. Add two bot scopes** at api.slack.com/apps → OAuth & Permissions →
+Bot Token Scopes:
+
+- `usergroups:read` — to list the group and its members
+- `users:read` — to resolve member IDs to display names
+
+Then **Reinstall to Workspace** (scopes don't reach the token until you do)
+and update the `SLACK_BOT_TOKEN` secret if the token changed.
+
+**3. Set the handle** in `oncall_config.py`:
+
+```python
+ONCALL_USERGROUP = "tech-support-oncall"
+```
+
+**4. Realign the rotation anchor — don't skip this.** Members come back
+sorted by Slack user ID, which is almost certainly a different order than
+your handwritten `TEAM` list, so the same week would land on a different
+person and someone's turn gets skipped. For the current three-person team,
+the equivalent anchor is:
+
+```python
+ROTATION_START = date(2026, 7, 27)   # was date(2026, 8, 3)
+```
+
+Verify before merging — this prints who's on call under both settings:
+
+```bash
+python3 -c "
+from datetime import date, timedelta
+import oncall_config as cfg
+team = sorted(cfg.TEAM, key=lambda p: p['slack_user_id'])
+for i in range(5):
+    wk = date.today() + timedelta(days=7*i)
+    print(wk, cfg.get_person_for_week(cfg.get_week_start(wk), team)['name'])
+"
+```
+
+### Ordering, and what changes when someone joins
+
+The roster is sorted by Slack user ID. That order is arbitrary but *stable* —
+it doesn't shuffle between runs, and it survives display-name changes. Slack
+user groups are an unordered set, so some deterministic ordering has to be
+imposed; sorting by ID is the one that never moves on its own.
+
+When someone joins or leaves, the rotation re-derives from the new list, so
+upcoming assignments shift. That's unavoidable with any dynamic roster — but
+`OVERRIDES` still lets you pin a specific week to a specific person if a
+handoff lands awkwardly.
+
+### Failure behaviour
+
+If Slack can't be reached, the group handle doesn't exist, or the group is
+empty, the run **fails loudly** rather than guessing or posting "nobody".
+The catch-up gate means the next run retries, so it's a delay, not a miss.
+The trade-off to be aware of: the roster becomes a runtime dependency rather
+than a value baked into the repo.
 
 ## Repo layout
 
