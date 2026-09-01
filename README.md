@@ -140,7 +140,21 @@ Any equivalent service (EasyCron, Zapier Schedule, an always-on box running
 just this repository, with **Actions: Read and write** permission. That is
 the only permission it needs — it cannot read your code or push commits.
 
-**2. Create two cron jobs**, one per workflow:
+**2. Create the two cron jobs.** Either run the helper script, which creates
+both from cron-job.org's API (get the API key from cron-job.org → Settings →
+API):
+
+```bash
+export CRONJOB_API_KEY=...    # cron-job.org API key
+export GITHUB_PAT=...         # the token from step 1
+
+python3 scripts/setup_cron_jobs.py --dry-run   # inspect the payloads first
+python3 scripts/setup_cron_jobs.py             # create them
+```
+
+The script is safe to re-run — it skips jobs whose title already exists, so
+you can't end up with duplicate triggers posting twice. Or set them up by
+hand in the cron-job.org UI, one per workflow:
 
 | Job | Schedule (set the job's timezone to `Asia/Beirut`) | URL |
 |---|---|---|
@@ -249,6 +263,7 @@ LOCAL_TZ = "Asia/Beirut"
 | `.github/workflows/oncall-reminder.yml` | Schedules `oncall_reminder.py` |
 | `.github/workflows/tests.yml` | Runs the test suite on push/PR |
 | `.github/workflows/keepalive.yml` | Monthly no-op commit to keep the schedules alive |
+| `scripts/setup_cron_jobs.py` | One-shot helper that creates both cron-job.org trigger jobs via their API |
 | `requirements.txt` | Pinned runtime dependency (`requests`) |
 | `requirements-dev.txt` | Test dependencies (`requests`, `pytest`) |
 
