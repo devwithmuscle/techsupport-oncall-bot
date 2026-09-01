@@ -20,6 +20,7 @@ Slack Web API.
 - [Repo layout](#repo-layout)
 - [Setup](#setup)
 - [Running locally](#running-locally)
+- [Scheduling and the external cron trigger](#scheduling-and-the-external-cron-trigger)
 - [Manually triggering a run](#manually-triggering-a-run)
 - [Message format](#message-format)
 - [Troubleshooting](#troubleshooting)
@@ -34,9 +35,17 @@ Two independent GitHub Actions workflows, each wrapping one Python script:
 | `.github/workflows/oncall.yml` ("Post weekly on-call") | `post_oncall.py` | Posts the schedule to `#tech-support` and sets the channel topic to `On-call: <name>` |
 | `.github/workflows/oncall-reminder.yml` ("DM upcoming on-call reminder") | `oncall_reminder.py` | DMs next week's on-call person a heads-up |
 
-Both workflows are scheduled to run **every 3 hours, every day** (not just
-on their nominal Monday/Friday). That's intentional, not sloppy cron syntax
-— see the next section for why.
+Each workflow has **two independent triggers**:
+
+1. **An external cron service (cron-job.org) — the primary, punctual one.**
+   It calls GitHub's `workflow_dispatch` API at the exact target time. A
+   dispatch runs essentially immediately, unlike GitHub's own `schedule`.
+2. **GitHub's `schedule` — a twice-daily backup**, in case the external
+   service is down or its token expires.
+
+Both paths run the same due-check and duplicate-check, so extra triggers
+from either source are harmless — see
+[Scheduling](#scheduling-and-the-external-cron-trigger).
 
 Two more workflows support the above but don't touch Slack:
 
@@ -72,21 +81,14 @@ Friday has arrived) so it doesn't lose a reminder at the Friday→Monday
 boundary the way a naive "always look at the *next* Monday" calculation
 would.
 
-**The schedule.** Every 3 hours, every day — not just Monday/Friday — so a
-dropped attempt gets several more chances the same day, and a day that's
-entirely missed still gets caught by the next successful run, any day after.
-Every 3 hours (not hourly) is a deliberate cost trade-off: this is a
-**private** repo, so GitHub Actions minutes come out of the account's
-2,000 min/month free quota, and each run bills a minimum of 1 full minute
-regardless of its actual ~10–15s runtime — cost is driven by run *count*.
-Hourly across both workflows would burn ~1,460 min/month (~73% of the whole
-account's quota) on this bot alone; every 3 hours cuts that to ~24%, at the
-cost of widening worst-case delivery delay from 1 hour to 3. If that
-free quota were ever exhausted with no payment method on file, GitHub
-doesn't charge you — it just **stops running workflows**, which would
-silently reproduce the exact failure this design exists to prevent, for an
-unrelated reason. Adjust the `cron:` schedule in both workflow files if you
-want a different point on that trade-off.
+**The schedule.** An external cron service fires the real trigger on time
+(see [Scheduling](#scheduling-and-the-external-cron-trigger)); GitHub's own
+`schedule` is kept as a twice-daily backup so the bot still self-heals if
+that service is down. Backup runs are cheap: ~120 runs/month across both
+workflows, ~6% of the private-repo free Actions quota (each run bills a
+minimum of 1 full minute regardless of its actual ~10–15s runtime, so cost
+is driven by run *count* — an earlier hourly version of this design would
+have burned ~73% of the account's whole quota on this bot alone).
 
 **Dedup.** `slack_utils.already_announced()` scans Slack history since the
 gate's own target moment (not a fixed "last N messages" page) for a
@@ -95,17 +97,115 @@ everything since then. A fixed-size page stops being reliable once the due
 window can legitimately stay open for a week — a busy channel could scroll
 the marker out of view and cause a duplicate post on every subsequent run.
 
+**Dedup failures are loud, not silent.** `already_announced()` *raises* if
+Slack's history API errors, rather than assuming "not posted yet" and
+posting. This matters: on **2026-09-01** the channel was passed by `#name`
+where `conversations.history` requires an ID, every check failed with
+`channel_not_found`, and the old fail-open behaviour reposted on every run
+for a day. Failing loudly means the workflow run fails (GitHub emails repo
+admins) while the next run retries — a transient error costs a few hours'
+delay instead of a spam flood or a silent miss. Anything calling it must
+pass a real channel ID; `post_oncall.py` resolves `#tech-support` once via
+`resolve_channel_id()` before any of the checks.
+
 **Concurrency.** Both workflows declare a `concurrency` group scoped by
 `${{ github.ref }}`, so two runs landing close together (more likely now
 that they run several times a day) queue instead of racing each other into
 a duplicate post, and a manual test run on a feature branch can't delay the
 real scheduled run on `main`.
 
-**Manual runs skip all of the above.** Triggering either workflow via
-`workflow_dispatch` posts immediately, with no due-check and no dedup check
-— useful for testing, but be aware that manually triggering the *real*
-workflow when this week's message has already gone out **will** send a
-duplicate. Manual runs are for testing/catch-up, not routine use.
+**Only `force: true` skips the checks.** `workflow_dispatch` is a *routine*
+trigger now (the external cron uses it), so dispatched runs go through the
+same due-check and duplicate-check as everything else. The workflows expose
+a `force` boolean input, passed to the scripts as `FORCE_POST`, that skips
+both — that's the human testing escape hatch, and ticking it **will** send a
+duplicate if this week's message already went out. Leave it off unless you
+mean it.
+
+## Scheduling and the external cron trigger
+
+GitHub's `schedule` trigger is explicitly best-effort — the 2026-08-31
+incident above was GitHub simply not running the workflow when it should
+have. `workflow_dispatch`, by contrast, runs essentially immediately. So the
+punctual trigger is an external cron service calling the dispatch API, and
+GitHub's own `schedule` is demoted to a cheap backup.
+
+### Setting up cron-job.org
+
+[cron-job.org](https://cron-job.org) is free and needs no payment details.
+Any equivalent service (EasyCron, Zapier Schedule, an always-on box running
+`curl`) works the same way.
+
+**1. Create a GitHub token.** A fine-grained personal access token scoped to
+just this repository, with **Actions: Read and write** permission. That is
+the only permission it needs — it cannot read your code or push commits.
+
+**2. Create the two cron jobs.** Either run the helper script, which creates
+both from cron-job.org's API (get the API key from cron-job.org → Settings →
+API):
+
+```bash
+export CRONJOB_API_KEY=...    # cron-job.org API key
+export GITHUB_PAT=...         # the token from step 1
+
+python3 scripts/setup_cron_jobs.py --dry-run   # inspect the payloads first
+python3 scripts/setup_cron_jobs.py             # create them
+```
+
+The script is safe to re-run — it skips jobs whose title already exists, so
+you can't end up with duplicate triggers posting twice. Or set them up by
+hand in the cron-job.org UI, one per workflow:
+
+| Job | Schedule (set the job's timezone to `Asia/Beirut`) | URL |
+|---|---|---|
+| Weekly on-call post | Mondays, 07:00 | `https://api.github.com/repos/devwithmuscle/techsupport-oncall-bot/actions/workflows/oncall.yml/dispatches` |
+| Friday reminder DM | Fridays, 08:00 | `https://api.github.com/repos/devwithmuscle/techsupport-oncall-bot/actions/workflows/oncall-reminder.yml/dispatches` |
+
+For each job, set:
+
+- **Method**: `POST`
+- **Headers**:
+  - `Authorization: Bearer <your token>`
+  - `Accept: application/vnd.github+json`
+  - `X-GitHub-Api-Version: 2022-11-28`
+  - `User-Agent: cron-job.org`
+- **Body**:
+  ```json
+  {"ref": "main"}
+  ```
+
+Note the body deliberately sends **no `inputs`** — so `force` stays at its
+default `false` and the run respects the duplicate check. Never add
+`"inputs": {"force": true}` to a recurring job; that would repost on every
+single trigger.
+
+A successful dispatch returns **HTTP 204 No Content** with an empty body.
+Configure the job to treat any non-2xx as a failure and email you.
+
+**3. Verify** by checking the Actions tab for a run with event
+`workflow_dispatch` at the scheduled minute.
+
+### Testing it by hand
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer <token>" \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  https://api.github.com/repos/devwithmuscle/techsupport-oncall-bot/actions/workflows/oncall.yml/dispatches \
+  -d '{"ref":"main"}'
+```
+
+This runs the workflow immediately; it will still no-op if the message
+already went out this week, which is the intended behaviour.
+
+### If the token expires
+
+Fine-grained PATs expire. When one does, the cron job starts returning 401
+and the punctual trigger silently stops — but GitHub's twice-daily backup
+`schedule` still delivers the message (late, not never). Set a calendar
+reminder for the token's expiry, and set cron-job.org to email you on
+failure.
 
 ## Rotation configuration
 
@@ -163,6 +263,7 @@ LOCAL_TZ = "Asia/Beirut"
 | `.github/workflows/oncall-reminder.yml` | Schedules `oncall_reminder.py` |
 | `.github/workflows/tests.yml` | Runs the test suite on push/PR |
 | `.github/workflows/keepalive.yml` | Monthly no-op commit to keep the schedules alive |
+| `scripts/setup_cron_jobs.py` | One-shot helper that creates both cron-job.org trigger jobs via their API |
 | `requirements.txt` | Pinned runtime dependency (`requests`) |
 | `requirements-dev.txt` | Test dependencies (`requests`, `pytest`) |
 
@@ -229,15 +330,18 @@ Via the GitHub UI: **Actions** → select the workflow → **Run workflow**.
 Via the CLI:
 
 ```bash
+# Normal run: respects the due-check and duplicate-check, so it will
+# no-op if this week's message already went out. Safe to run any time.
 gh workflow run oncall.yml
 gh workflow run oncall-reminder.yml
+
+# Forced run: skips both checks and posts immediately. WILL create a
+# duplicate if the message already went out this week.
+gh workflow run oncall.yml -f force=true
 ```
 
-Manual runs always post immediately, bypassing both the due-gate and the
-duplicate check (see the caution in
-[Why it's built this way](#why-its-built-this-way-the-reliability-design)).
-Use this to test against a scratch channel, or to force-deliver a message
-right now — not as routine operation.
+In the UI, "Run workflow" shows the same `force` checkbox, unticked by
+default. Leave it unticked unless you specifically want to re-send.
 
 ## Message format
 
@@ -291,11 +395,12 @@ runs in the last several hours for either workflow means GitHub's scheduler
 itself didn't fire, which the design self-heals from (see above) but is
 worth knowing about if it happens repeatedly.
 
-**A duplicate was posted.** Almost certainly a manual `workflow_dispatch`
-trigger landing after the scheduled message had already gone out (manual
-runs skip the dedup check by design). Check the run history's `event`
-column (`schedule` vs. `workflow_dispatch`) for the runs around the
-duplicate's timestamp.
+**A duplicate was posted.** Either someone ran the workflow with
+`force: true` (which skips the duplicate check by design), or a recurring
+external cron job was misconfigured to send `"inputs": {"force": true}` —
+check its request body and remove the `inputs` entirely. Open the offending
+run's log: a forced run prints `force=true - posting immediately, skipping
+the due and duplicate checks.`
 
 **Scheduled runs stopped entirely, with no runs at all in the Actions
 history for 2+ months.** GitHub auto-disables `schedule` triggers on a repo
@@ -306,16 +411,21 @@ contents: write` was removed), re-enable it from the Actions tab.
 
 ## Known limitations
 
-- **Still fully dependent on GitHub Actions itself.** The catch-up design
-  means *any* run that executes, however late, delivers the message — but
-  it's still triggered exclusively by GitHub's own scheduler. There's no
-  independent, external trigger. Closing that specific gap needs a second
-  scheduler outside GitHub Actions (e.g. a third-party cron service hitting
-  the GitHub API to fire `workflow_dispatch`) — not implemented here.
-- **Actions-minute budget.** The every-3-hours schedule is a deliberate
-  trade-off against the private-repo free-tier quota (see above). If this
-  repo's Actions usage grows for unrelated reasons, revisit that math.
+- **Execution still happens on GitHub Actions.** The external cron service
+  makes the *trigger* punctual and independent, but the job itself still
+  runs on GitHub's infrastructure — a GitHub Actions outage still delays
+  delivery (the catch-up design then delivers late rather than never).
+  Fully removing that dependency means running the scripts somewhere else
+  entirely (Cloud Run, Lambda, a Worker), which is a bigger change than
+  this bot has needed so far.
+- **The external trigger has its own failure modes**: an expired PAT, a
+  deleted cron job, or cron-job.org itself being down. GitHub's twice-daily
+  backup `schedule` covers all three — you'd get the message late, not
+  never. Enable failure emails on the cron job so you find out.
+- **Actions-minute budget.** The backup schedule is deliberately
+  low-frequency against the private-repo free-tier quota (see above). If
+  this repo's Actions usage grows for unrelated reasons, revisit that math.
 - **Slack API failures aren't paged anywhere beyond GitHub's default
-  failed-run email to repo admins.** A long-lived bad token or revoked scope
-  would keep failing silently-ish (retrying every 3 hours, so it self-heals
-  once fixed) with no independent alert.
+  failed-run email to repo admins.** A bad token or revoked scope now fails
+  the run loudly (rather than silently posting duplicates), but there's no
+  independent alerting channel.

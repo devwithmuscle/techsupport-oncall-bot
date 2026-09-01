@@ -40,12 +40,16 @@ def send_reminder_for(token, target_monday, target_moment):
 
 
 def main():
-    is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    # See post_oncall.py: workflow_dispatch is a routine trigger now (an
+    # external cron service fires it punctually, unlike GitHub's own
+    # best-effort schedule), so dispatched runs still respect the due and
+    # duplicate checks. Only an explicit force:true skips them.
+    is_forced = os.environ.get("FORCE_POST") == "true"
     token = os.environ["SLACK_BOT_TOKEN"]
     today = local_now(LOCAL_TZ).date()
 
-    if is_manual_run:
-        print("Manual trigger detected - sending immediately, skipping time gate.")
+    if is_forced:
+        print("force=true - sending immediately, skipping the due and duplicate checks.")
         target_monday = get_next_monday(today)
         person = get_person_for_week(target_monday)
         dm_channel = open_dm(token, person["slack_user_id"])

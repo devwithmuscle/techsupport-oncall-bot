@@ -29,11 +29,13 @@ class FakeResponse:
         return self._payload
 
 
-def _run_main_at(monkeypatch, when, history_messages=None):
-    """Runs post_oncall.main() as if it were a real scheduled run at `when`
-    (a datetime), with Slack channel history returning `history_messages`
-    (default: none, i.e. nothing announced yet). Returns the list of
-    chat.postMessage payloads that were sent."""
+def _run_main_at(monkeypatch, when, history_messages=None, force=None):
+    """Runs post_oncall.main() at simulated time `when`, with Slack channel
+    history returning `history_messages` (default: none, i.e. nothing
+    announced yet). `force` sets the FORCE_POST env var the workflow passes
+    from its `force` input; leaving it None means an ordinary run (scheduled,
+    or an external cron dispatch), which must respect the due/duplicate
+    checks. Returns the chat.postMessage payloads that were sent."""
 
     class FakeDateTime:
         @staticmethod
@@ -41,8 +43,11 @@ def _run_main_at(monkeypatch, when, history_messages=None):
             return when.replace(tzinfo=tz)
 
     monkeypatch.setattr(su, "datetime", FakeDateTime)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    if force is None:
+        monkeypatch.delenv("FORCE_POST", raising=False)
+    else:
+        monkeypatch.setenv("FORCE_POST", force)
 
     posted = []
 
@@ -114,6 +119,32 @@ def test_post_oncall_skips_duplicate_when_already_posted(monkeypatch):
     assert posted == []
 
 
+def test_dispatch_without_force_still_dedups(monkeypatch):
+    """The safety property that makes an external cron trigger viable: an
+    ordinary workflow_dispatch (what cron-job.org fires, sending no inputs)
+    must still respect the duplicate check. If it didn't, every external
+    trigger would repost - the 2026-09-01 spam, re-created by design."""
+    posted = _run_main_at(
+        monkeypatch,
+        real_datetime(2026, 8, 24, 12, 30),
+        history_messages=[{"text": "already posted Week 35-2026"}],
+        force="false",
+    )
+    assert posted == []
+
+
+def test_dispatch_with_force_posts_regardless(monkeypatch):
+    """force=true is the deliberate human-testing escape hatch: it posts even
+    when this week's message already went out."""
+    posted = _run_main_at(
+        monkeypatch,
+        real_datetime(2026, 8, 24, 12, 30),
+        history_messages=[{"text": "already posted Week 35-2026"}],
+        force="true",
+    )
+    assert len(posted) == 1
+
+
 def test_post_oncall_checks_history_with_a_channel_id_not_a_name(monkeypatch):
     """Regression test for the 2026-09-01 duplicate-spam incident: main()
     must resolve "#tech-support" to a channel ID before the duplicate check,
@@ -127,8 +158,8 @@ def test_post_oncall_checks_history_with_a_channel_id_not_a_name(monkeypatch):
             return real_datetime(2026, 8, 24, 12, 30).replace(tzinfo=tz)
 
     monkeypatch.setattr(su, "datetime", FakeDateTime)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.delenv("FORCE_POST", raising=False)
 
     def fake_get(url, headers, params, timeout):
         if url.endswith("conversations.history"):

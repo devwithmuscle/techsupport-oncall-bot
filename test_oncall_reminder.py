@@ -53,8 +53,10 @@ def _run_main_at(monkeypatch, when, history_messages=None):
     # slack_utils's own globals, so patching the copy in oncall_reminder's
     # namespace wouldn't affect it.
     monkeypatch.setattr(su, "datetime", FakeDateTime)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    # Unset: an ordinary run (scheduled, or an external cron dispatch), which
+    # must respect the due/duplicate checks rather than sending unconditionally.
+    monkeypatch.delenv("FORCE_POST", raising=False)
 
     posted = []
 

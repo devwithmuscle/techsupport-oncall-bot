@@ -6,9 +6,17 @@ on:
   # oncall_reminder.py decides whether it's actually due (past Friday 08:00
   # Asia/Beirut for the upcoming rotation week and not yet sent) and dedups
   # via DM history.
+  # PRIMARY TRIGGER is external (cron-job.org -> workflow_dispatch at 08:00
+  # Asia/Beirut every Friday); `schedule` is a twice-daily backup only.
+  # See oncall.yml for the full reasoning.
   schedule:
-    - cron: '0 */3 * * *'
-  workflow_dispatch: {}
+    - cron: '0 5,17 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send immediately, skipping the due and duplicate checks (testing only - can create a duplicate)'
+        type: boolean
+        default: false
 
 # See oncall.yml for why: serializes overlapping runs (scoped by ref, so a
 # feature-branch test run can't delay the real one on main) so a race can't
@@ -31,3 +39,6 @@ jobs:
       - run: python oncall_reminder.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          # See oncall.yml - false for external cron dispatches, true only
+          # when a human deliberately ticks the box.
+          FORCE_POST: ${{ inputs.force }}
