@@ -66,8 +66,21 @@ def already_announced(token, channel_id, marker, since):
     Anchoring to `since` instead of a page count keeps the scan correct
     regardless of channel volume.
 
-    Fails open (returns False) if the history can't be checked - a rare
-    duplicate is a smaller problem than a rare silent gap.
+    `channel_id` must be a real Slack ID (C.../D...), NOT a "#name" -
+    conversations.history has no name fallback (unlike chat.postMessage).
+    Callers holding a name must resolve it first via resolve_channel_id().
+
+    RAISES rather than failing open if the history can't be checked. This
+    used to return False ("proceed and post"), which was a defensible
+    trade-off when the due window was a single exact hour: a broken check
+    could at worst cause one duplicate. Under the catch-up design the window
+    stays open for up to a week across many scheduled runs, so failing open
+    means posting *every run* until the underlying error is fixed - which is
+    exactly what happened on 2026-09-01, when a "#name" passed here returned
+    channel_not_found on every run. Failing loudly instead means the run
+    fails, GitHub emails repo admins about the failed run, and the next
+    scheduled run retries - so a transient error costs a few hours' delay
+    rather than either spamming the channel or silently skipping the week.
     """
     oldest = since.timestamp()
     cursor = None
@@ -83,8 +96,11 @@ def already_announced(token, channel_id, marker, since):
         )
         result = resp.json()
         if not result.get("ok"):
-            print(f"Warning: could not check history ({result.get('error')}), proceeding.")
-            return False
+            raise Exception(
+                f"Slack API error checking history for duplicates: {result.get('error')}. "
+                f"Refusing to post without a working duplicate check "
+                f"(channel_id={channel_id!r} - must be an ID, not a #name)."
+            )
 
         if any(marker in msg.get("text", "") for msg in result.get("messages", [])):
             return True

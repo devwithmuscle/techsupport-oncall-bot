@@ -48,6 +48,12 @@ def _run_main_at(monkeypatch, when, history_messages=None):
 
     def fake_get(url, headers, params, timeout):
         if url.endswith("conversations.history"):
+            # Mirror the real API's contract: conversations.history takes a
+            # channel ID, NOT a "#name". The previous version of this mock
+            # accepted anything, which is why the suite stayed green while
+            # production posted a duplicate on every run (2026-09-01).
+            if not str(params["channel"]).startswith(("C", "D", "G")):
+                return FakeResponse({"ok": False, "error": "channel_not_found"})
             return FakeResponse({"ok": True, "messages": history_messages or [], "response_metadata": {"next_cursor": ""}})
         if url.endswith("conversations.list"):
             return FakeResponse({
@@ -106,3 +112,45 @@ def test_post_oncall_skips_duplicate_when_already_posted(monkeypatch):
         history_messages=[{"text": "some earlier post with Week 35-2026 in it"}],
     )
     assert posted == []
+
+
+def test_post_oncall_checks_history_with_a_channel_id_not_a_name(monkeypatch):
+    """Regression test for the 2026-09-01 duplicate-spam incident: main()
+    must resolve "#tech-support" to a channel ID before the duplicate check,
+    because conversations.history has no "#name" fallback. Passing the name
+    made every check fail, and the bot reposted on every scheduled run."""
+    seen_history_channels = []
+
+    class FakeDateTime:
+        @staticmethod
+        def now(tz):
+            return real_datetime(2026, 8, 24, 12, 30).replace(tzinfo=tz)
+
+    monkeypatch.setattr(su, "datetime", FakeDateTime)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+
+    def fake_get(url, headers, params, timeout):
+        if url.endswith("conversations.history"):
+            seen_history_channels.append(params["channel"])
+            return FakeResponse({"ok": True, "messages": [], "response_metadata": {"next_cursor": ""}})
+        if url.endswith("conversations.list"):
+            return FakeResponse({
+                "ok": True,
+                "channels": [{"name": "tech-support", "id": "C1"}],
+                "response_metadata": {"next_cursor": ""},
+            })
+        raise AssertionError(f"unexpected GET to {url}")
+
+    def fake_post(url, headers, json, timeout):
+        return FakeResponse({"ok": True})
+
+    monkeypatch.setattr(su.requests, "get", fake_get)
+    monkeypatch.setattr(su.requests, "post", fake_post)
+
+    post_oncall.main()
+
+    assert seen_history_channels, "duplicate check never ran"
+    for channel in seen_history_channels:
+        assert not channel.startswith("#"), f"passed a channel name to conversations.history: {channel!r}"
+        assert channel == "C1"

@@ -51,20 +51,25 @@ def main():
     today = local_now(LOCAL_TZ).date()
     token = os.environ["SLACK_BOT_TOKEN"]
 
+    # Resolve "#tech-support" to a real channel ID up front. conversations.history
+    # (the duplicate check) has no "#name" fallback - passing the name made every
+    # check fail with channel_not_found, and the old fail-open behaviour then
+    # posted anyway, on every scheduled run, all week (2026-09-01 incident).
+    channel_id = resolve_channel_id(token, CHANNEL)
+
     if not is_manual_run:
         week_start, _ = get_week_range(today)
         target_moment = datetime.combine(week_start, time(TARGET_LOCAL_HOUR, 0))
-        if not due_and_unannounced(token, LOCAL_TZ, target_moment, CHANNEL, week_marker(week_start)):
+        if not due_and_unannounced(token, LOCAL_TZ, target_moment, channel_id, week_marker(week_start)):
             print(f"Not due, or already posted for this rotation week ({target_moment} {LOCAL_TZ}), skipping.")
             return
     else:
         print("Manual trigger detected - posting immediately, skipping time gate.")
 
-    post_message(token, CHANNEL, build_message(today))
+    post_message(token, channel_id, build_message(today))
     print("Posted successfully")
 
     try:
-        channel_id = resolve_channel_id(token, CHANNEL)
         set_channel_topic(token, channel_id, build_topic(today))
         print("Channel topic updated")
     except Exception as e:
