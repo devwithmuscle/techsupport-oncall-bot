@@ -44,10 +44,18 @@ def build_topic(today):
 
 
 def main():
-    # Manual runs (workflow_dispatch) post immediately so testing does not
-    # require waiting for the target moment. Scheduled runs (every 3 hours,
-    # every day) respect the due-gate below and self-heal via due_and_unannounced().
-    is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    # The punctual trigger for this is an external cron service (cron-job.org)
+    # calling GitHub's workflow_dispatch API - unlike GitHub's own `schedule`
+    # trigger, a dispatch runs essentially immediately instead of "sometime,
+    # maybe". GitHub's schedule is kept as a low-frequency backup in case the
+    # external service is down.
+    #
+    # That means workflow_dispatch is now a ROUTINE trigger, not just a human
+    # testing by hand, so it must respect the due-check and duplicate-check
+    # like any other run - otherwise every external trigger would post again.
+    # Only an explicit force:true input (a human deliberately testing) skips
+    # them. See README "Scheduling".
+    is_forced = os.environ.get("FORCE_POST") == "true"
     today = local_now(LOCAL_TZ).date()
     token = os.environ["SLACK_BOT_TOKEN"]
 
@@ -57,14 +65,14 @@ def main():
     # posted anyway, on every scheduled run, all week (2026-09-01 incident).
     channel_id = resolve_channel_id(token, CHANNEL)
 
-    if not is_manual_run:
+    if not is_forced:
         week_start, _ = get_week_range(today)
         target_moment = datetime.combine(week_start, time(TARGET_LOCAL_HOUR, 0))
         if not due_and_unannounced(token, LOCAL_TZ, target_moment, channel_id, week_marker(week_start)):
             print(f"Not due, or already posted for this rotation week ({target_moment} {LOCAL_TZ}), skipping.")
             return
     else:
-        print("Manual trigger detected - posting immediately, skipping time gate.")
+        print("force=true - posting immediately, skipping the due and duplicate checks.")
 
     post_message(token, channel_id, build_message(today))
     print("Posted successfully")

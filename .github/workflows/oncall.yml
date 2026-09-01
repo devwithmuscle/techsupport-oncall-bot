@@ -10,14 +10,24 @@ on:
   # maximizes the chances that *some* run actually executes and catches up -
   # same day if delayed, next day if the whole target day was dropped.
   #
-  # Every 3 hours (not hourly) because this is a private repo: hourly x 2
-  # workflows would burn ~1,460 Actions minutes/month, ~73% of the whole
-  # account's 2,000 min/month free quota, on this bot alone. Every 3 hours
-  # cuts that to ~24% while only widening worst-case delay from 1h to 3h -
-  # the catch-up guarantee itself doesn't depend on how often this checks.
+  # PRIMARY TRIGGER is external: cron-job.org calls GitHub's workflow_dispatch
+  # API at 07:00 Asia/Beirut every Monday. A dispatch runs essentially
+  # immediately, which is the whole point - GitHub's own `schedule` below is
+  # best-effort and can fire hours late or not at all.
+  #
+  # `schedule` is kept purely as a BACKUP in case the external service is
+  # down, at a low frequency (twice a day) since it's no longer doing the
+  # real work - that's ~120 runs/month across both workflows, ~6% of the
+  # private-repo free Actions quota, versus ~73% at hourly. The due-check
+  # and duplicate-check make extra runs from either trigger harmless.
   schedule:
-    - cron: '0 */3 * * *'
-  workflow_dispatch: {}
+    - cron: '0 5,17 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Post immediately, skipping the due and duplicate checks (testing only - can create a duplicate)'
+        type: boolean
+        default: false
 
 # Hourly runs mean two invocations can land close together if GitHub delays
 # one into the next hour's slot. Without this, both could read Slack history
@@ -44,3 +54,7 @@ jobs:
       - run: python post_oncall.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          # Only ever true when a human ticks the box on a manual run - an
+          # external cron dispatch sends no inputs, so this stays false and
+          # the run goes through the normal due/duplicate checks.
+          FORCE_POST: ${{ inputs.force }}
