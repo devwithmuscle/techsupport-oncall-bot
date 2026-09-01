@@ -85,12 +85,20 @@ def test_already_announced_false_when_marker_absent(monkeypatch):
     assert su.already_announced("token", "C123", "Week 33", since=SINCE) is False
 
 
-def test_already_announced_fails_open_on_api_error(monkeypatch):
+def test_already_announced_raises_rather_than_failing_open(monkeypatch):
+    """Regression test for the 2026-09-01 incident: this used to return
+    False ("proceed and post") on an API error. With the catch-up window
+    open for up to a week across many scheduled runs, that meant posting on
+    every single run for as long as the error persisted. Failing loudly
+    instead surfaces the break (failed run -> GitHub emails admins) without
+    spamming the channel, and the next scheduled run retries."""
+
     def fake_get(url, headers, params, timeout):
-        return FakeResponse({"ok": False, "error": "not_in_channel"})
+        return FakeResponse({"ok": False, "error": "channel_not_found"})
 
     monkeypatch.setattr(su.requests, "get", fake_get)
-    assert su.already_announced("token", "C123", "Week 33", since=SINCE) is False
+    with pytest.raises(Exception, match="channel_not_found"):
+        su.already_announced("token", "#tech-support", "Week 33", since=SINCE)
 
 
 def test_already_announced_passes_since_as_oldest_param(monkeypatch):
