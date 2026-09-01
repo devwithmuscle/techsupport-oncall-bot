@@ -6,13 +6,27 @@ change or an override only ever needs editing in one place.
 """
 from datetime import date, timedelta
 
+# Rotation order. Position in this list IS the order - #1 goes first, then
+# #2, then #3, then back to #1. There's deliberately no separate "id" field:
+# a number that has to be kept in sync with list position is just a second
+# source of truth waiting to disagree with the first.
 TEAM = [
-    {"name": "Ralph Rizk",         "slack_user_id": "U0A9K9QTY2X"},
-    {"name": "Ahmad Abdel Sater",  "slack_user_id": "U0ACRNBP04R"},
-    {"name": "Hussein Yassine",    "slack_user_id": "U09G7RFKQDN"},
+    {"name": "Hussein Yassine",    "slack_user_id": "U09G7RFKQDN"},  # 1
+    {"name": "Ralph Rizk",         "slack_user_id": "U0A9K9QTY2X"},  # 2
+    {"name": "Ahmad Abdel Sater",  "slack_user_id": "U0ACRNBP04R"},  # 3
 ]
 
-ROTATION_START = date(2026, 8, 3)  # Monday - Ralph's week
+# Anchor for the rotation: whoever is TEAM[0] is on call the week of this
+# date, and it steps through TEAM from there.
+#
+# This moved from 2026-08-03 to 2026-07-27 (one week earlier) when TEAM was
+# reordered to put Hussein first. Reordering TEAM on its own would have
+# re-assigned every upcoming week and skipped someone's turn; shifting the
+# anchor by one week cancels that out exactly, so the live schedule is
+# unchanged - Ahmad still has 2026-08-31, Hussein still has 2026-09-07, and
+# so on. If you reorder TEAM again, redo this: the schedule people already
+# planned around should not move just because the list was tidied.
+ROTATION_START = date(2026, 7, 27)  # Monday - Hussein's week (TEAM[0])
 
 # Manual overrides for PTO, swaps, or one-off cover.
 # week_start MUST be the Monday of the week being overridden.
