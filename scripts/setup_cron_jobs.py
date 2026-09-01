@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 import requests
 
@@ -96,19 +97,35 @@ def existing_titles(api_key):
     return {job.get("title") for job in resp.json().get("jobs", [])}
 
 
-def create(api_key, payload):
-    resp = requests.put(
-        f"{API}/jobs",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=30,
-    )
-    if resp.status_code not in (200, 201):
+def create(api_key, payload, attempts=5):
+    """
+    Creates one job, retrying on 429. cron-job.org rate-limits back-to-back
+    creates, so creating both jobs in one run reliably rate-limited the
+    second one - retrying with a widening delay is enough to get through.
+    """
+    delay = 15
+    for attempt in range(1, attempts + 1):
+        resp = requests.put(
+            f"{API}/jobs",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=30,
+        )
+        if resp.status_code in (200, 201):
+            return resp.json().get("jobId")
+        if resp.status_code == 429 and attempt < attempts:
+            wait = int(resp.headers.get("Retry-After", delay))
+            print(f"  rate limited (429), retrying in {wait}s "
+                  f"[attempt {attempt}/{attempts}]")
+            time.sleep(wait)
+            delay *= 2
+            continue
         sys.exit(f"Failed to create job ({resp.status_code}): {resp.text}")
-    return resp.json().get("jobId")
+    sys.exit("Gave up after repeated rate limiting - re-run in a few minutes "
+             "(already-created jobs are skipped automatically).")
 
 
 def redact(payload):
@@ -143,12 +160,18 @@ def main():
         sys.exit("CRONJOB_API_KEY is not set. See the module docstring.")
 
     already = existing_titles(api_key)
+    created_any = False
     for spec in JOBS:
         if spec["title"] in already:
             print(f"SKIP (already exists): {spec['title']}")
             continue
+        # Space out creates - cron-job.org rate-limits them, and hitting the
+        # limit is slower to recover from than just pausing between jobs.
+        if created_any:
+            time.sleep(15)
         job_id = create(api_key, build_payload(spec, github_pat))
         print(f"CREATED jobId={job_id}: {spec['title']}")
+        created_any = True
 
     print(
         "\nDone. Verify in the Actions tab that a run with event "

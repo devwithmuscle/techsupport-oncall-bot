@@ -96,8 +96,19 @@ def already_announced(token, channel_id, marker, since):
         )
         result = resp.json()
         if not result.get("ok"):
+            # Slack returns `needed`/`provided` on missing_scope - surface them.
+            # A token only carries the scopes it had when the app was installed,
+            # so adding a scope in the app config without reinstalling leaves
+            # `provided` stale, which is otherwise very confusing to debug.
+            detail = ""
+            if result.get("needed") or result.get("provided"):
+                detail = (
+                    f" needed={result.get('needed')!r} provided={result.get('provided')!r}"
+                    f" - if `needed` is already ticked in the app config, the token"
+                    f" predates it: reinstall the app and update SLACK_BOT_TOKEN."
+                )
             raise Exception(
-                f"Slack API error checking history for duplicates: {result.get('error')}. "
+                f"Slack API error checking history for duplicates: {result.get('error')}.{detail} "
                 f"Refusing to post without a working duplicate check "
                 f"(channel_id={channel_id!r} - must be an ID, not a #name)."
             )
