@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -76,3 +76,30 @@ def test_get_current_and_next_matches_consecutive_weeks():
     week_start = cfg.get_week_start(day)
     assert current == cfg.get_person_for_week(week_start)
     assert nxt == cfg.get_person_for_week(week_start + timedelta(days=7))
+
+
+def test_team_order_is_hussein_ralph_ahmad():
+    """The rotation order is deliberate (Hussein #1, Ralph #2, Ahmad #3);
+    position in TEAM is what drives it, so a reorder is a behaviour change."""
+    assert [p["name"] for p in cfg.TEAM] == [
+        "Hussein Yassine",
+        "Ralph Rizk",
+        "Ahmad Abdel Sater",
+    ]
+
+
+def test_reordering_the_team_did_not_shift_the_live_schedule():
+    """Locks in the anchor realignment: TEAM was reordered and ROTATION_START
+    moved a week earlier to cancel it out, so these real upcoming weeks must
+    keep the assignments people had already planned around. If someone
+    reorders TEAM again without redoing the anchor, this fails."""
+    expected = {
+        date(2026, 8, 31): "Ahmad Abdel Sater",
+        date(2026, 9, 7): "Hussein Yassine",
+        date(2026, 9, 14): "Ralph Rizk",
+        date(2026, 9, 21): "Ahmad Abdel Sater",
+        date(2026, 9, 28): "Hussein Yassine",
+        date(2026, 10, 5): "Ralph Rizk",
+    }
+    for week_start, name in expected.items():
+        assert cfg.get_person_for_week(week_start)["name"] == name, week_start
