@@ -78,28 +78,28 @@ def test_get_current_and_next_matches_consecutive_weeks():
     assert nxt == cfg.get_person_for_week(week_start + timedelta(days=7))
 
 
-def test_team_order_is_hussein_ralph_ahmad():
-    """The rotation order is deliberate (Hussein #1, Ralph #2, Ahmad #3);
+def test_team_order_is_ralph_hussein_ahmad():
+    """The rotation order is deliberate (Ralph #1, Hussein #2, Ahmad #3);
     position in TEAM is what drives it, so a reorder is a behaviour change."""
     assert [p["name"] for p in cfg.TEAM] == [
-        "Hussein Yassine",
         "Ralph Rizk",
+        "Hussein Yassine",
         "Ahmad Abdel Sater",
     ]
 
 
-def test_reordering_the_team_did_not_shift_the_live_schedule():
-    """Locks in the anchor realignment: TEAM was reordered and ROTATION_START
-    moved a week earlier to cancel it out, so these real upcoming weeks must
-    keep the assignments people had already planned around. If someone
-    reorders TEAM again without redoing the anchor, this fails."""
+def test_live_schedule_from_2026_09_28():
+    """Locks in the schedule agreed on 2026-09-28 (Ralph swapped forward
+    because he is travelling the week of 2026-10-05). If someone reorders
+    TEAM or moves ROTATION_START without meaning to change who is on call,
+    this fails."""
     expected = {
-        date(2026, 8, 31): "Ahmad Abdel Sater",
-        date(2026, 9, 7): "Hussein Yassine",
-        date(2026, 9, 14): "Ralph Rizk",
-        date(2026, 9, 21): "Ahmad Abdel Sater",
-        date(2026, 9, 28): "Hussein Yassine",
-        date(2026, 10, 5): "Ralph Rizk",
+        date(2026, 9, 28): "Ralph Rizk",
+        date(2026, 10, 5): "Hussein Yassine",
+        date(2026, 10, 12): "Ahmad Abdel Sater",
+        date(2026, 10, 19): "Ralph Rizk",
+        date(2026, 10, 26): "Hussein Yassine",
+        date(2026, 11, 2): "Ahmad Abdel Sater",
     }
     for week_start, name in expected.items():
         assert cfg.get_person_for_week(week_start)["name"] == name, week_start
