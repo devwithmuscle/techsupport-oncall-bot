@@ -1,7 +1,7 @@
 name: DM upcoming on-call reminder
 
 on:
-  # Runs every 3 hours, every day - see oncall.yml for why (both the
+  # Runs twice a day, every day - see oncall.yml for why (both the
   # catch-up design and the Actions-minute cost reasoning for the interval).
   # oncall_reminder.py decides whether it's actually due (past Friday 08:00
   # Asia/Beirut for the upcoming rotation week and not yet sent) and dedups
@@ -10,7 +10,7 @@ on:
   # Asia/Beirut every Friday); `schedule` is a twice-daily backup only.
   # See oncall.yml for the full reasoning.
   schedule:
-    - cron: '0 5,17 * * *'
+    - cron: '0 5,11 * * *'
   workflow_dispatch:
     inputs:
       force:
