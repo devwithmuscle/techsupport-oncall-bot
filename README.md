@@ -82,7 +82,7 @@ the live schedule, including any overrides, run the
 flowchart LR
     subgraph Triggers
         CJ["cron-job.org<br/>(primary, punctual)"]
-        GS["GitHub schedule<br/>(backup, 05:00 + 17:00 UTC)"]
+        GS["GitHub schedule<br/>(backup, 05:00 + 11:00 UTC)"]
     end
     subgraph GHA["GitHub Actions"]
         W1["oncall.yml"] --> P1["post_oncall.py"]
@@ -262,7 +262,7 @@ behaves like this:
 | Message | Already sent this week? | After you merge |
 |---|---|---|
 | Monday channel post and topic | Yes, with the old name | **Not re-sent automatically.** The marker for this week is already in the channel. Run `gh workflow run oncall.yml -f force=true` to post a corrected schedule and update the topic. |
-| Friday DM for *this* week | Went to the old person | The new person hasn't had a DM with this week's marker, so the next scheduled run (05:00 or 17:00 UTC) **DMs them automatically** ("You're on call starting Monday"). Nothing to do unless you want it sooner, in which case run `gh workflow run oncall-reminder.yml` with no `force`. |
+| Friday DM for *this* week | Went to the old person | The new person hasn't had a DM with this week's marker, so the next scheduled run (08:00 or 14:00 Beirut) **DMs them automatically** ("You're on call starting Monday"). Nothing to do unless you want it sooner, in which case run `gh workflow run oncall-reminder.yml` with no `force`. |
 | Friday DM for *next* week | Not yet | Goes to the right person on Friday as normal. |
 
 Don't use `force` on the reminder workflow for this. A forced reminder
@@ -293,7 +293,7 @@ Each of these is set in more than one place, so change all of them together:
 
 If the script's target time is **later** than the cron job, the dispatch
 arrives before the message is due and does nothing, so the message only
-goes out on the next backup run, up to 12 hours late. If the script's target
+goes out on the next backup run, up to 18 hours late. If the script's target
 is **earlier**, the message still goes out on time, when the cron job fires.
 Keep the two the same.
 
@@ -391,7 +391,10 @@ GitHub's `schedule` trigger is best effort. The 2026-08-31 incident was
 GitHub simply not running the workflow. `workflow_dispatch` runs almost
 immediately. So the external cron service calls the dispatch API as the
 on-time trigger, and GitHub's `schedule` is kept as a cheap backup:
-`cron: '0 5,17 * * *'`, which is 08:00 and 20:00 Beirut time in summer.
+`cron: '0 5,11 * * *'`. That's 08:00 and 14:00 Beirut in summer, and
+07:00 and 13:00 in winter, because GitHub cron runs on UTC only. Both runs
+are in working hours on purpose, so a message that needs catching up goes
+out during the day rather than in the evening.
 
 ### Setting up cron-job.org
 
@@ -701,3 +704,4 @@ the incidents above, so read the comment before "simplifying" something.
 | 2026-09-01 | External cron-job.org trigger becomes the primary trigger. GitHub `schedule` cut to a twice-daily backup. |
 | 2026-09-01 | Order tidied to Hussein → Ralph → Ahmad, with the anchor moved to 2026-07-27 so no weeks changed |
 | 2026-09-28 | Ralph is travelling the week of 2026-10-05, so the order becomes **Ralph → Hussein → Ahmad from 2026-09-28**: Ralph 09-28, Hussein 10-05, Ahmad 10-12, and repeating |
+| 2026-09-28 | Backup `schedule` moved from 08:00/20:00 to 08:00/14:00 Beirut so catch-up messages don't arrive in the evening |
