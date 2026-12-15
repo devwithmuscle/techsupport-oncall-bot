@@ -1,7 +1,7 @@
 name: Post weekly on-call
 
 on:
-  # Runs every 3 hours, every day (not just Monday). GitHub's schedule
+  # Runs every day (not just Monday). GitHub's schedule
   # trigger is best-effort and can silently drop every attempt in a narrow
   # window - it did exactly that on 2026-08-31, skipping all four Monday
   # 3-6 UTC slots. post_oncall.py itself decides whether it's actually due
@@ -17,11 +17,14 @@ on:
   #
   # `schedule` is kept purely as a BACKUP in case the external service is
   # down, at a low frequency (twice a day) since it's no longer doing the
-  # real work - that's ~120 runs/month across both workflows, ~6% of the
+  # real work. The two runs are 05:00 and 11:00 UTC = 08:00 and 14:00
+  # Asia/Beirut in summer (07:00 and 13:00 in winter - GitHub cron is UTC
+  # only), so a catch-up message lands during working hours rather than in
+  # the evening. That's ~120 runs/month across both workflows, ~6% of the
   # private-repo free Actions quota, versus ~73% at hourly. The due-check
   # and duplicate-check make extra runs from either trigger harmless.
   schedule:
-    - cron: '0 5,17 * * *'
+    - cron: '0 5,11 * * *'
   workflow_dispatch:
     inputs:
       force:
