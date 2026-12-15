@@ -5,14 +5,20 @@
  *   GET  /api/schedule    who is on call, for the GitHub Actions scripts (bearer token)
  *   GET  /health
  *
+ *   cron                  backup trigger + watchdog for the weekly messages (scheduled.ts)
+ *
  * The schedule lives in KV under one key, so every change (rotation,
  * overrides and the history entry together) is a single write.
  */
 import { CommandContext, UserError, runCommand } from "./commands";
 import { formatWeek, mondayOf, parseISODate, toISODate, todayIn } from "./dates";
 import { announceChange } from "./effects";
-import { type State, SEED, rotationOf, scheduleFrom } from "./rotation";
+import { scheduleFrom } from "./rotation";
+import { runScheduled } from "./scheduled";
 import { SlackClient, safeEqual, verifySlackSignature } from "./slack";
+import { loadState, saveState } from "./store";
+
+export { loadState, saveState };
 
 export interface Env {
   ONCALL: KVNamespace;
@@ -24,19 +30,13 @@ export interface Env {
   /** Where changes are announced, "#tech-support" or a channel ID. */
   CHANNEL: string;
   LOCAL_TZ: string;
+  /** owner/repo whose workflows the cron trigger dispatches. */
+  GITHUB_REPO: string;
+  /** Fine-grained PAT, Actions: read & write on GITHUB_REPO. Optional: without it only the watchdog runs. */
+  GITHUB_DISPATCH_TOKEN?: string;
 }
 
-const STATE_KEY = "state";
 const MAX_API_WEEKS = 52;
-
-export async function loadState(kv: KVNamespace): Promise<State> {
-  const stored = await kv.get<State>(STATE_KEY, "json");
-  return stored ?? { ...rotationOf(SEED), history: [] };
-}
-
-export async function saveState(kv: KVNamespace, state: State): Promise<void> {
-  await kv.put(STATE_KEY, JSON.stringify(state));
-}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -155,4 +155,7 @@ export async function handle(request: Request, env: Env, ctx: ExecutionContext, 
 
 export default {
   fetch: (request: Request, env: Env, ctx: ExecutionContext) => handle(request, env, ctx),
+  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
+    ctx.waitUntil(runScheduled(env, new Date(controller.scheduledTime)));
+  },
 } satisfies ExportedHandler<Env>;

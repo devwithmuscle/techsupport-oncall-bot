@@ -96,6 +96,23 @@ export class SlackClient {
     return { name, slack_user_id: userId };
   }
 
+  /**
+   * True if any message in `channel` since `oldestSeconds` contains `marker`.
+   * Pages through everything in that window. Throws on any API error, so a
+   * caller never treats "couldn't check" as "not posted".
+   */
+  async hasMessageSince(channel: string, marker: string, oldestSeconds: number): Promise<boolean> {
+    let cursor = "";
+    do {
+      const params: Record<string, string> = { channel, limit: "200", oldest: String(oldestSeconds) };
+      if (cursor) params.cursor = cursor;
+      const result = await this.get("conversations.history", params);
+      if ((result.messages ?? []).some((m: any) => String(m.text ?? "").includes(marker))) return true;
+      cursor = result.response_metadata?.next_cursor ?? "";
+    } while (cursor);
+    return false;
+  }
+
   /** "#tech-support" -> its ID. An ID (C.../G...) is returned as is. */
   async resolveChannelId(channel: string): Promise<string> {
     if (/^[CG][A-Z0-9]+$/.test(channel)) return channel;
