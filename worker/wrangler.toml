@@ -14,13 +14,13 @@ LOCAL_TZ = "Asia/Beirut"
 # Repo whose workflows the cron trigger below dispatches.
 GITHUB_REPO = "devwithmuscle/techsupport-oncall-bot"
 
-# Hourly on Mondays and Fridays (UTC; names avoid Cloudflare's 1=Sunday
-# numbering). src/scheduled.ts works out the Beirut time and decides what to
-# do: dispatch the workflow at the target hour, then check every hour from
-# two hours later until 20:00 that the message went out, sending it itself
-# if it didn't.
+# At :00 and :30 past every hour on Mondays and Fridays (UTC; day names
+# avoid Cloudflare's 1=Sunday numbering). src/scheduled.ts works out the
+# Beirut time: it dispatches the workflow at :00 of the target hour, then at
+# :30 past every hour from two hours later until 20:30 checks that the
+# message went out, sending it itself if it didn't.
 [triggers]
-crons = ["0 * * * MON,FRI"]
+crons = ["0,30 * * * MON,FRI"]
 
 # Create with: npx wrangler kv namespace create ONCALL
 # then paste the id it prints here.

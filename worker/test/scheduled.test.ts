@@ -125,8 +125,10 @@ describe("dispatch at the target hour", () => {
 
   it("does nothing at other hours or on other days", async () => {
     await at("2026-12-14T04:00:00Z"); // Mon 06:00
-    await at("2026-12-14T06:00:00Z"); // Mon 08:00, before the watchdog window
-    await at("2026-12-14T19:00:00Z"); // Mon 21:00, after it
+    await at("2026-12-14T05:30:00Z"); // Mon 07:30: dispatch is only at :00
+    await at("2026-12-14T06:30:00Z"); // Mon 08:30, before the watchdog window
+    await at("2026-12-14T07:00:00Z"); // Mon 09:00: the watchdog runs at :30, away from GitHub's :00 runs
+    await at("2026-12-14T19:30:00Z"); // Mon 21:30, after the window
     await at("2026-12-15T05:00:00Z"); // Tuesday
     expect(calls).toEqual([]);
   });
@@ -152,14 +154,14 @@ describe("dispatch at the target hour", () => {
 describe("watchdog: Monday post", () => {
   it("does nothing when the post already went out", async () => {
     history = [{ text: ":calendar: ...\n\n_Week 51-2026_" }];
-    await at("2026-12-14T07:00:00Z"); // Mon 09:00
+    await at("2026-12-14T07:30:00Z"); // Mon 09:30
     expect(methods()).toEqual(["conversations.list", "conversations.history"]);
     // Only looks at messages since Monday 07:00 Beirut.
     expect(calls[1].body.oldest).toBe(String(Date.parse("2026-12-14T05:00:00Z") / 1000));
   });
 
   it("posts it, sets the topic and alerts the admin when it's missing", async () => {
-    await at("2026-12-14T07:00:00Z");
+    await at("2026-12-14T07:30:00Z");
     const [post, alert] = posts();
     expect(post.body).toMatchObject({
       channel: "C1",
@@ -170,22 +172,64 @@ describe("watchdog: Monday post", () => {
       topic: "On-call: Ahmad Abdel Sater",
     });
     expect(alert.body.channel).toBe("D-U09G7RFKQDN");
-    expect(alert.body.text).toContain("hadn't gone out by 9:00");
+    expect(alert.body.text).toContain("hadn't gone out by 9:30");
+    expect(alert.body.text).toContain("GitHub Actions and cron-job.org both missed it");
   });
 
   it("never posts when it can't read the channel history, and says so", async () => {
     historyFails = true;
-    await at("2026-12-14T07:00:00Z");
+    await at("2026-12-14T07:30:00Z");
     const sent = posts();
     expect(sent).toHaveLength(1);
     expect(sent[0].body.channel).toBe("D-U09G7RFKQDN");
     expect(sent[0].body.text).toContain("Nothing was posted");
   });
+
+  it("says the 20:30 check was the last one of the day", async () => {
+    historyFails = true;
+    await at("2026-12-14T18:30:00Z"); // Mon 20:30 Beirut
+    expect(posts()[0].body.text).toContain("That was the last check today");
+  });
+
+  it("keeps alerting on later runs if an alert couldn't be delivered", async () => {
+    historyFails = true;
+    const realFetch = globalThis.fetch;
+    // Slack is down for DMs on the first run: the alert fails, so no once-a-day flag is set.
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+      String(input).includes("conversations.open")
+        ? new Response(JSON.stringify({ ok: false, error: "service_unavailable" }))
+        : realFetch(input, init),
+    );
+    await at("2026-12-14T07:30:00Z");
+    expect([...kv.store.keys()].filter((k) => k.startsWith("alert:"))).toEqual([]);
+    vi.stubGlobal("fetch", realFetch);
+    await at("2026-12-14T08:30:00Z");
+    expect(posts().filter((p) => p.body.channel === "D-U09G7RFKQDN")).toHaveLength(1);
+    expect([...kv.store.keys()].filter((k) => k.startsWith("alert:"))).toHaveLength(1);
+  });
+
+  it("still posts when nobody is on next week, and tells the admin the real reason", async () => {
+    // /oncall never allows an empty team, so build the state directly: Ahmad covers this week, nobody next.
+    await kv.kv.put(
+      "state",
+      JSON.stringify({
+        team: [],
+        rotation_start: "2026-09-28",
+        overrides: { "2026-12-14": { name: "Ahmad Abdel Sater", slack_user_id: "U0ACRNBP04R" } },
+        history: [],
+      }),
+    );
+    await at("2026-12-14T07:30:00Z");
+    const [post, alert] = posts();
+    expect(post.body.text).toContain("Next week: nobody");
+    expect(alert.body.text).toContain("Nobody is on call next week");
+    expect(alert.body.text).not.toContain("both missed it");
+  });
 });
 
 describe("watchdog: Friday reminder", () => {
   it("DMs next week's person when the reminder is missing", async () => {
-    await at("2026-12-18T08:00:00Z"); // Fri 10:00; next week (Dec 21) is Ralph
+    await at("2026-12-18T08:30:00Z"); // Fri 10:30; next week (Dec 21) is Ralph
     const dm = posts().find((p) => p.body.channel === "D-U0A9K9QTY2X")!;
     expect(dm.body.text).toBe(buildReminder(d("2026-12-21")));
     const history = calls.find((c) => c.method === "conversations.history")!;
@@ -194,7 +238,7 @@ describe("watchdog: Friday reminder", () => {
 
   it("does nothing when the reminder (or an /oncall change DM) already carries the marker", async () => {
     history = [{ text: "You're on call starting Monday\n\n_Week 52-2026_" }];
-    await at("2026-12-18T08:00:00Z");
+    await at("2026-12-18T08:30:00Z");
     expect(posts()).toEqual([]);
   });
 });

@@ -126,8 +126,9 @@ Each Slack-facing workflow has **three independent triggers and a watchdog**:
    don't depend on cron-job.org or its token.
 3. **GitHub's `schedule`, a twice-daily backup**, for when both of the
    above miss.
-4. **The Worker's watchdog.** Two hours after each target, and every hour
-   after that until 20:00, it checks Slack for that week's message. If it
+4. **The Worker's watchdog.** At :30 past each hour, starting two hours
+   after each target and running until 20:30, it checks Slack for that
+   week's message. If it
    still hasn't gone out, the Worker sends it itself, with the same text and
    marker, and DMs the admins. That covers a GitHub Actions outage as well.
    See [The Worker's backup trigger and watchdog](#the-workers-backup-trigger-and-watchdog).
@@ -536,19 +537,25 @@ failure emails turned on.
 ### The Worker's backup trigger and watchdog
 
 [`worker/src/scheduled.ts`](worker/src/scheduled.ts) runs on a Cloudflare
-cron every hour on Mondays and Fridays. Each run works out the Beirut time,
+cron at :00 and :30 past every hour on Mondays and Fridays. Each run works out the Beirut time,
 so the job is daylight-saving safe without editing the cron.
 
 | Beirut time | What the Worker does |
 |---|---|
 | Mon 07:00 / Fri 08:00 | Dispatches `oncall.yml` / `oncall-reminder.yml` on `main` with no inputs, just as cron-job.org does |
-| Mon 09:00–20:00 / Fri 10:00–20:00, hourly | Watchdog. It looks for this week's marker in `#tech-support` since Monday 07:00, or for next week's marker in the incoming person's DM since Friday 08:00. If the marker is there, it does nothing. If it's missing, it sends the message itself (the Monday post also sets the topic) and DMs the admins: *"hadn't gone out by 9:00, so the on-call Worker sent it directly"*. |
+| Mon 09:30–20:30 / Fri 10:30–20:30, at :30 past each hour | Watchdog. It looks for this week's marker in `#tech-support` since Monday 07:00, or for next week's marker in the incoming person's DM since Friday 08:00. If the marker is there, it does nothing. If it's missing, it sends the message itself (the Monday post also sets the topic) and DMs the admins: *"hadn't gone out by 9:30, so the on-call Worker sent it directly"*. |
 
 - **Fails closed.** If the Worker can't read the Slack history, it doesn't
   post, because a duplicate is worse than a delay. It DMs the admins
   instead and retries the next hour.
 - **Alerts at most once a day for each problem**, so an expired token
-  doesn't DM you every hour.
+  doesn't DM you every hour. An alert counts only once it has actually been
+  delivered. If Slack was down, the next run tries again.
+- **Runs at :30, apart from the senders at :00.** GitHub's schedule and
+  cron-job.org fire on the hour, and the watchdog checks Slack history again
+  just before sending. A double post would need a GitHub run to check
+  history at the same second, which is very unlikely. Without a lock
+  spanning GitHub and Cloudflare, it can't be ruled out completely.
 - **The dispatch needs `GITHUB_DISPATCH_TOKEN`**, a fine-grained PAT for
   this repo only, with **Actions: Read and write**. Store it with
   `npx wrangler secret put GITHUB_DISPATCH_TOKEN`. It's optional: without
@@ -612,7 +619,7 @@ pytest -q
 cd worker && npm ci && npm test
 ```
 
-There are 49 Python tests and 68 Worker tests at the time of writing. None
+There are 49 Python tests and 71 Worker tests at the time of writing. None
 of them need a Slack token, a Cloudflare account or network access: Slack,
 the Worker, KV and the clock are all faked.
 
@@ -621,7 +628,7 @@ the Worker, KV and the clock are all faked.
 | `test_oncall_config.py` | Week boundaries, the `/api/schedule` request (URL, token, params), and raising when the Worker errors, isn't configured, or has nobody on a week |
 | `worker/test/rotation.test.ts` | Dates and ISO week markers (checked against Python's), the seeded live schedule, overrides, diffs, pruning, and `team` changes keeping the current week |
 | `worker/test/commands.test.ts` | Every `/oncall` command: week and person parsing, admin-only changes, no-ops, undo and history |
-| `worker/test/scheduled.test.ts` | The cron: dispatch at the right Beirut hour in winter and summer, no inputs sent, the watchdog window, posting only when the marker is missing, **message text identical to the Python scripts**, failing closed on a history error, and alerting at most once a day |
+| `worker/test/scheduled.test.ts` | The cron: dispatch at the right Beirut hour in winter and summer, no inputs sent, the watchdog window (at :30 only), posting only when the marker is missing, **message text identical to the Python scripts**, failing closed on a history error, alerting at most once a day but retrying an alert that wasn't delivered, and the "nobody next week" case |
 | `worker/test/index.test.ts` | Slack signature checks, saving to KV, the announcement (with no week marker), topic and DMs, failure reporting, and `/api/schedule` auth and parameters |
 | `test_post_oncall.py` | Message and topic formatting, plus end-to-end `main()` runs against a simulated clock: on time, not yet due, late by hours, whole day missed, already posted, dispatch with and without `force`, and passing a channel ID (not `#name`) to the history check |
 | `test_oncall_reminder.py` | Next-Monday maths, message format, and end-to-end `main()` runs: on time, before Friday, late on Saturday, whole weekend missed (catches up on Monday), already sent |
