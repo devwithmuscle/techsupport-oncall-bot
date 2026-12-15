@@ -92,3 +92,56 @@ export function weekMarker(monday: Day): string {
   const week = Math.floor((thursday - jan1) / 7) + 1;
   return `Week ${week}-${isoYear}`;
 }
+
+/** "Monday, Dec 07" - same as Python's strftime("%A, %b %d"), used in the weekly post. */
+export function formatLongDay(day: Day): string {
+  const d = new Date(day * MS_PER_DAY);
+  const weekdayName = d.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  const month = d.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+  return `${weekdayName}, ${month} ${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+/** Local calendar day, weekday (0 = Monday) and hour in `tz` at instant `now`. */
+export function localParts(tz: string, now: Date): { day: Day; weekday: number; hour: number } {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  const day = fromYMD(Number(parts.year), Number(parts.month), Number(parts.day));
+  return { day, weekday: weekday(day), hour: Number(parts.hour) };
+}
+
+/** Offset of `tz` from UTC at instant `ms`, in ms (e.g. +2h for Beirut in winter). */
+function tzOffsetMs(tz: string, ms: number): number {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(new Date(ms))
+      .map((x) => [x.type, x.value]),
+  );
+  const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
+  return asUtc - ms;
+}
+
+/** The UTC instant (ms) of `hour`:00 local time on `day` in `tz`. */
+export function zonedToUtcMs(day: Day, hour: number, tz: string): number {
+  const guess = day * MS_PER_DAY + hour * 3_600_000;
+  const first = guess - tzOffsetMs(tz, guess);
+  return guess - tzOffsetMs(tz, first);
+}

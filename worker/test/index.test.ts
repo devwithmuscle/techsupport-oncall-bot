@@ -68,6 +68,7 @@ beforeEach(() => {
     ADMIN_USER_IDS: "U09G7RFKQDN",
     CHANNEL: "#tech-support",
     LOCAL_TZ: "Asia/Beirut",
+    GITHUB_REPO: "devwithmuscle/techsupport-oncall-bot",
   };
   slackCalls = [];
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {

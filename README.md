@@ -115,18 +115,27 @@ The repo has four workflows:
 | [`tests.yml`](.github/workflows/tests.yml), `worker` job | `npm test` in `worker/` | every push and PR | Typechecks and tests the Worker |
 | [`keepalive.yml`](.github/workflows/keepalive.yml) ("Keepalive") | n/a | 03:00 UTC on the 1st of each month, manual | Commits a timestamp to `.keepalive` so GitHub doesn't disable the schedules after 60 days of inactivity |
 
-Each Slack-facing workflow has **two independent triggers**:
+Each Slack-facing workflow has **three independent triggers and a watchdog**:
 
-1. **An external cron service (cron-job.org). This is the primary trigger
-   and the one that fires on time.** It calls GitHub's `workflow_dispatch`
-   API at the exact target time, and a dispatch runs almost immediately.
-   GitHub's own `schedule` doesn't.
-2. **GitHub's `schedule`, a twice-daily backup**, for when the external
-   service is down or its token has expired.
+1. **An external cron service (cron-job.org)**, the original on-time
+   trigger. It calls GitHub's `workflow_dispatch` API at the exact target
+   time, and a dispatch runs almost immediately. GitHub's own `schedule`
+   doesn't.
+2. **The on-call Worker's Cloudflare cron**, a second on-time trigger that
+   makes the same dispatch call at the same moment. Cloudflare's crons
+   don't depend on cron-job.org or its token.
+3. **GitHub's `schedule`, a twice-daily backup**, for when both of the
+   above miss.
+4. **The Worker's watchdog.** At :30 past each hour, starting two hours
+   after each target and running until 20:30, it checks Slack for that
+   week's message. If it
+   still hasn't gone out, the Worker sends it itself, with the same text and
+   marker, and DMs the admins. That covers a GitHub Actions outage as well.
+   See [The Worker's backup trigger and watchdog](#the-workers-backup-trigger-and-watchdog).
 
-Both triggers go through the same due check and duplicate check, so an extra
-trigger from either one does nothing. Only a manual run with `force: true`
-skips those checks.
+Every path uses the same `Week N-YYYY` marker and checks Slack history
+first, so an extra trigger from any of them does nothing. Only a manual run
+with `force: true` skips those checks.
 
 ### A week in the life of the bot
 
@@ -301,12 +310,18 @@ loudly if it isn't there.
      it in both places: the `SLACK_BOT_TOKEN` GitHub secret and
      `npx wrangler secret put SLACK_BOT_TOKEN`.
 
-6. **Give GitHub Actions the Worker** (Settings → Secrets and variables →
+6. *(Optional, recommended)* **Let the Worker trigger the workflows**:
+   create a fine-grained PAT (github.com → Settings → Developer settings →
+   Fine-grained tokens) for this repository only, with **Actions: Read and
+   write**, then run `npx wrangler secret put GITHUB_DISPATCH_TOKEN`.
+   Without it, the Worker's watchdog still sends any missed message.
+
+7. **Give GitHub Actions the Worker** (Settings → Secrets and variables →
    Actions):
    - *Secret* `ONCALL_API_TOKEN`: the same value as in step 3.
    - *Variable* `ONCALL_API_URL`: the workers.dev URL from step 4.
 
-7. **Try it**: `/oncall` in Slack, then merge.
+8. **Try it**: `/oncall` in Slack, then merge.
 
 To change the Worker's code later, edit `worker/`, run `npm test`, and run
 `npx wrangler deploy`. Schedule changes never need a deploy.
@@ -317,9 +332,9 @@ Each of these is set in more than one place, so change all of them together:
 
 | Change | Edit |
 |---|---|
-| Monday post time | `TARGET_LOCAL_HOUR` in `post_oncall.py`, **and** the cron-job.org job's schedule (plus `JOBS` in `scripts/setup_cron_jobs.py`) |
-| Friday reminder time | `TARGET_LOCAL_HOUR` in `oncall_reminder.py`, **and** the cron-job.org job (plus `JOBS` in the setup script) |
-| Reminder day (e.g. Thursday) | `target_friday = candidate_monday - timedelta(days=3)` in `oncall_reminder.py`, the cron job, and the `wday` in the setup script |
+| Monday post time | `TARGET_LOCAL_HOUR` in `post_oncall.py`, **and** the cron-job.org job's schedule (plus `JOBS` in `scripts/setup_cron_jobs.py`), **and** `JOBS` in `worker/src/scheduled.ts` |
+| Friday reminder time | `TARGET_LOCAL_HOUR` in `oncall_reminder.py`, **and** the cron-job.org job (plus `JOBS` in the setup script), **and** `JOBS` in `worker/src/scheduled.ts` |
+| Reminder day (e.g. Thursday) | `target_friday = candidate_monday - timedelta(days=3)` in `oncall_reminder.py`, the cron job, the `wday` in the setup script, and `JOBS`, the cron days and `ensureReminder` in `worker/` |
 | Channel | `CHANNEL` in `post_oncall.py` **and** `CHANNEL` in `worker/wrangler.toml` (where changes are announced). Invite the bot to the new channel. |
 | Timezone | `LOCAL_TZ` in `oncall_config.py`, `LOCAL_TZ` in `worker/wrangler.toml`, the cron-job.org job timezone, and `TIMEZONE` in the setup script |
 
@@ -341,8 +356,10 @@ Keep the two the same.
 | [`worker/src/commands.ts`](worker/src/commands.ts) | `/oncall` parsing (weeks, people) and every command. Returns the reply plus the new state and history entry when something changed. |
 | [`worker/src/effects.ts`](worker/src/effects.ts) | What a change sends: the `#tech-support` announcement, the topic and the DMs |
 | [`worker/src/slack.ts`](worker/src/slack.ts) | Slack signature verification and the Web API calls |
+| [`worker/src/scheduled.ts`](worker/src/scheduled.ts) | The Cloudflare cron: dispatches the workflows at the target hour, and the watchdog that sends a missing Monday post or Friday reminder itself (same text and marker as the Python scripts) and alerts the admins |
+| [`worker/src/store.ts`](worker/src/store.ts) | Loads and saves the schedule in KV |
 | [`worker/src/index.ts`](worker/src/index.ts) | Routes `/slack/command`, `/api/schedule` and `/health`, and loads and saves KV |
-| [`worker/wrangler.toml`](worker/wrangler.toml) | Worker config: KV binding, `ADMIN_USER_IDS`, `CHANNEL`, `LOCAL_TZ` |
+| [`worker/wrangler.toml`](worker/wrangler.toml) | Worker config: KV binding, `ADMIN_USER_IDS`, `CHANNEL`, `LOCAL_TZ`, `GITHUB_REPO`, and the cron (hourly on Mondays and Fridays) |
 | [`scripts/setup_cron_jobs.py`](scripts/setup_cron_jobs.py) | Creates both cron-job.org jobs through their API. Supports `--dry-run` and prints payloads with the token redacted. It's idempotent: jobs with an existing title are skipped. It retries cron-job.org's 429 rate limit. |
 | `test_*.py`, `conftest.py` | pytest suite, one file per module. `conftest.py` swaps the Worker call for a fixed rotation. See [testing](#running-locally-and-testing). |
 | `worker/test/*.test.ts` | vitest suite for the Worker |
@@ -520,6 +537,38 @@ still delivers the message, just late. To rotate the token:
 Put a calendar reminder in for the token's expiry date, and keep cron-job.org's
 failure emails turned on.
 
+### The Worker's backup trigger and watchdog
+
+[`worker/src/scheduled.ts`](worker/src/scheduled.ts) runs on a Cloudflare
+cron at :00 and :30 past every hour on Mondays and Fridays. Each run works out the Beirut time,
+so the job is daylight-saving safe without editing the cron.
+
+| Beirut time | What the Worker does |
+|---|---|
+| Mon 07:00 / Fri 08:00 | Dispatches `oncall.yml` / `oncall-reminder.yml` on `main` with no inputs, just as cron-job.org does |
+| Mon 09:30–20:30 / Fri 10:30–20:30, at :30 past each hour | Watchdog. It looks for this week's marker in `#tech-support` since Monday 07:00, or for next week's marker in the incoming person's DM since Friday 08:00. If the marker is there, it does nothing. If it's missing, it sends the message itself (the Monday post also sets the topic) and DMs the admins: *"hadn't gone out by 9:30, so the on-call Worker sent it directly"*. |
+
+- **Fails closed.** If the Worker can't read the Slack history, it doesn't
+  post, because a duplicate is worse than a delay. It DMs the admins
+  instead and retries the next hour.
+- **Alerts at most once a day for each problem**, so an expired token
+  doesn't DM you every hour. An alert counts only once it has actually been
+  delivered. If Slack was down, the next run tries again.
+- **Runs at :30, apart from the senders at :00.** GitHub's schedule and
+  cron-job.org fire on the hour, and the watchdog checks Slack history again
+  just before sending. A double post would need a GitHub run to check
+  history at the same second, which is very unlikely. Without a lock
+  spanning GitHub and Cloudflare, it can't be ruled out completely.
+- **The dispatch needs `GITHUB_DISPATCH_TOKEN`**, a fine-grained PAT for
+  this repo only, with **Actions: Read and write**. Store it with
+  `npx wrangler secret put GITHUB_DISPATCH_TOKEN`. It's optional: without
+  it, the dispatch step is skipped and the watchdog still guarantees
+  delivery, at most two hours late. If the dispatch fails, for example with
+  a 401 from an expired token, the admins get a DM telling them so.
+- The watchdog's text matches `post_oncall.build_message` and
+  `oncall_reminder.build_message` exactly. `worker/test/scheduled.test.ts`
+  pins this, so if you change one, change the other.
+
 ## Setup from scratch
 
 You only need this to run the bot against a new workspace or channel. The
@@ -573,7 +622,7 @@ pytest -q
 cd worker && npm ci && npm test
 ```
 
-There are 49 Python tests and 54 Worker tests at the time of writing. None
+There are 49 Python tests and 71 Worker tests at the time of writing. None
 of them need a Slack token, a Cloudflare account or network access: Slack,
 the Worker, KV and the clock are all faked.
 
@@ -582,6 +631,7 @@ the Worker, KV and the clock are all faked.
 | `test_oncall_config.py` | Week boundaries, the `/api/schedule` request (URL, token, params), and raising when the Worker errors, isn't configured, or has nobody on a week |
 | `worker/test/rotation.test.ts` | Dates and ISO week markers (checked against Python's), the seeded live schedule, overrides, diffs, pruning, and `team` changes keeping the current week |
 | `worker/test/commands.test.ts` | Every `/oncall` command: week and person parsing, admin-only changes, no-ops, undo and history |
+| `worker/test/scheduled.test.ts` | The cron: dispatch at the right Beirut hour in winter and summer, no inputs sent, the watchdog window (at :30 only), posting only when the marker is missing, **message text identical to the Python scripts**, failing closed on a history error, alerting at most once a day but retrying an alert that wasn't delivered, and the "nobody next week" case |
 | `worker/test/index.test.ts` | Slack signature checks, saving to KV, the announcement (with no week marker), topic and DMs, failure reporting, and `/api/schedule` auth and parameters |
 | `test_post_oncall.py` | Message and topic formatting, plus end-to-end `main()` runs against a simulated clock: on time, not yet due, late by hours, whole day missed, already posted, dispatch with and without `force`, and passing a channel ID (not `#name`) to the history check |
 | `test_oncall_reminder.py` | Next-Monday maths, message format, and end-to-end `main()` runs: on time, before Friday, late on Saturday, whole weekend missed (catches up on Monday), already sent |
@@ -718,23 +768,22 @@ Actions tab.
 
 ## Known limitations
 
-- **The jobs still run on GitHub Actions.** The external cron makes the
-  *trigger* punctual and independent, but the job itself runs on GitHub's
-  infrastructure. A GitHub Actions outage still delays delivery, and the
-  catch-up design then sends the message late rather than never. Removing
-  that dependency means running the scripts somewhere else entirely, such as
-  Cloud Run, Lambda or a Worker, which is a bigger change than this bot has
-  needed so far.
-- **The external trigger can fail on its own**: an expired PAT, a deleted
-  cron job, or cron-job.org itself being down. GitHub's twice-daily backup
-  `schedule` covers all three, so the message arrives late, not never. Keep
-  failure emails on for the cron jobs so you find out.
+- **A GitHub Actions outage delays the message by up to two hours.** The
+  Worker's watchdog sends it then (see
+  [The Worker's backup trigger and watchdog](#the-workers-backup-trigger-and-watchdog)).
+  For a message to be missed entirely, GitHub Actions, cron-job.org and the
+  Cloudflare Worker would all have to fail on the same day.
+- **Both PATs expire**: cron-job.org's and the Worker's
+  `GITHUB_DISPATCH_TOKEN`. Either one alone failing still leaves the other
+  trigger, the GitHub `schedule` and the watchdog. The Worker DMs the admins
+  when its dispatch fails, so put the expiry dates in a calendar anyway.
 - **Actions minutes.** The backup schedule is deliberately infrequent to
   stay well inside the private-repo free quota (see above). If this repo's
   Actions usage grows for other reasons, redo that sum.
-- **No alerting beyond GitHub's failed-run email.** A bad token or revoked
-  scope now fails the run loudly instead of silently posting duplicates, but
-  nothing pages anyone.
+- **Alerting is a Slack DM to the admins**, from the Worker, when its
+  dispatch fails, when it had to send a message itself, or when it couldn't
+  check Slack. Failed GitHub runs also send GitHub's failed-run email.
+  Nothing pages anyone beyond that.
 - **The Worker is a dependency of the weekly runs.** If it's down, or the
   token is wrong, the Monday post and Friday reminder fail loudly and retry
   on the next run, rather than guessing who is on call.
