@@ -1,0 +1,24 @@
+# Cloudflare Worker that owns the on-call schedule. See ../README.md,
+# "Changing the schedule from Slack" for setup.
+name = "techsupport-oncall"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+# Slack user IDs (comma-separated) allowed to change the schedule with /oncall.
+# Anyone can view it. Hussein Yassine:
+ADMIN_USER_IDS = "U09G7RFKQDN"
+CHANNEL = "#tech-support"
+LOCAL_TZ = "Asia/Beirut"
+
+# Create with: npx wrangler kv namespace create ONCALL
+# then paste the id it prints here.
+[[kv_namespaces]]
+binding = "ONCALL"
+id = "6e3b5820fe19430c8444fc58b77c1caf"
+
+# Secrets (npx wrangler secret put <NAME>), never in this file:
+#   SLACK_SIGNING_SECRET  Slack app -> Basic Information -> Signing Secret
+#   SLACK_BOT_TOKEN       the same xoxb- token the GitHub Actions use
+#   ONCALL_API_TOKEN      random string; also the ONCALL_API_TOKEN GitHub secret
