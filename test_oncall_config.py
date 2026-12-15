@@ -5,101 +5,91 @@ import pytest
 import oncall_config as cfg
 
 
-def test_get_week_start_on_rotation_start():
-    assert cfg.get_week_start(cfg.ROTATION_START) == cfg.ROTATION_START
+class FakeResponse:
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+        self.text = str(payload)
+
+    def json(self):
+        return self._payload
 
 
-def test_get_week_start_mid_week():
-    mid_week_day = cfg.ROTATION_START + timedelta(days=3)
-    assert cfg.get_week_start(mid_week_day) == cfg.ROTATION_START
+def _week(start, name, uid):
+    return {"week_start": start, "name": name, "slack_user_id": uid}
 
 
-def test_get_week_start_following_week():
-    day = cfg.ROTATION_START + timedelta(days=9)
-    assert cfg.get_week_start(day) == cfg.ROTATION_START + timedelta(days=7)
+@pytest.fixture
+def worker(monkeypatch):
+    """Points the config at a fake Worker; returns the list of requests made."""
+    monkeypatch.setenv("ONCALL_API_URL", "https://oncall.example.workers.dev/")
+    monkeypatch.setenv("ONCALL_API_TOKEN", "api-token")
+    calls = []
+    responses = {}
+
+    def fake_get(url, headers, params, timeout):
+        calls.append({"url": url, "headers": headers, "params": params})
+        return responses["next"]
+
+    monkeypatch.setattr(cfg.requests, "get", fake_get)
+    return calls, responses
 
 
-def test_get_week_start_before_rotation_start():
-    day = cfg.ROTATION_START - timedelta(days=1)
-    assert cfg.get_week_start(day) == cfg.ROTATION_START - timedelta(days=7)
+def test_get_week_start_is_monday():
+    assert cfg.get_week_start(date(2026, 12, 14)) == date(2026, 12, 14)  # Monday
+    assert cfg.get_week_start(date(2026, 12, 17)) == date(2026, 12, 14)  # Thursday
+    assert cfg.get_week_start(date(2026, 12, 20)) == date(2026, 12, 14)  # Sunday
+    assert cfg.get_week_start(date(2026, 12, 21)) == date(2026, 12, 21)
 
 
 def test_get_week_range_spans_monday_to_sunday():
-    monday, sunday = cfg.get_week_range(cfg.ROTATION_START + timedelta(days=2))
-    assert monday == cfg.ROTATION_START
-    assert sunday == monday + timedelta(days=6)
-    assert monday.weekday() == 0
-    assert sunday.weekday() == 6
+    monday, sunday = cfg.get_week_range(date(2026, 12, 16))
+    assert (monday, sunday) == (date(2026, 12, 14), date(2026, 12, 20))
 
 
-def test_find_person_by_id_known():
-    person = cfg.TEAM[0]
-    assert cfg.find_person_by_id(person["slack_user_id"]) == person
+def test_get_current_and_next_asks_the_worker_for_two_weeks(worker):
+    calls, responses = worker
+    responses["next"] = FakeResponse({"weeks": [
+        _week("2026-12-14", "Ahmad Abdel Sater", "U0ACRNBP04R"),
+        _week("2026-12-21", "Ralph Rizk", "U0A9K9QTY2X"),
+    ]})
+
+    current, nxt = cfg.get_current_and_next(date(2026, 12, 16))
+
+    assert current == {"name": "Ahmad Abdel Sater", "slack_user_id": "U0ACRNBP04R"}
+    assert nxt == {"name": "Ralph Rizk", "slack_user_id": "U0A9K9QTY2X"}
+    assert calls == [{
+        "url": "https://oncall.example.workers.dev/api/schedule",
+        "headers": {"Authorization": "Bearer api-token"},
+        "params": {"from": "2026-12-14", "weeks": 2},
+    }]
 
 
-def test_find_person_by_id_unknown_raises():
-    with pytest.raises(ValueError):
-        cfg.find_person_by_id("U_NOT_A_REAL_ID")
+def test_get_person_for_week(worker):
+    calls, responses = worker
+    responses["next"] = FakeResponse({"weeks": [_week("2026-12-21", "Hussein Yassine", "U09G7RFKQDN")]})
+    assert cfg.get_person_for_week(date(2026, 12, 21))["name"] == "Hussein Yassine"
+    assert calls[0]["params"] == {"from": "2026-12-21", "weeks": 1}
 
 
-def test_get_person_for_week_rotates_through_team():
-    for n in range(len(cfg.TEAM) * 2):
-        week_start = cfg.ROTATION_START + timedelta(weeks=n)
-        assert cfg.get_person_for_week(week_start) == cfg.TEAM[n % len(cfg.TEAM)]
+def test_worker_error_raises_rather_than_guessing(worker):
+    _, responses = worker
+    responses["next"] = FakeResponse({"error": "unauthorized"}, status_code=401)
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        cfg.get_person_for_week(date(2026, 12, 21))
 
 
-def test_get_person_for_week_override_takes_precedence(monkeypatch):
-    override_week = cfg.ROTATION_START + timedelta(weeks=1)
-    overridden_person = cfg.TEAM[-1]
-    monkeypatch.setattr(
-        cfg,
-        "OVERRIDES",
-        [{"week_start": override_week, "slack_user_id": overridden_person["slack_user_id"]}],
-    )
-    assert cfg.get_person_for_week(override_week) == overridden_person
+def test_week_with_nobody_on_call_raises(worker):
+    _, responses = worker
+    responses["next"] = FakeResponse({"weeks": [
+        {"week_start": "2026-12-21", "name": None, "slack_user_id": None},
+    ]})
+    with pytest.raises(RuntimeError, match="Nobody is on call"):
+        cfg.get_person_for_week(date(2026, 12, 21))
 
 
-def test_get_person_for_week_override_unknown_id_raises(monkeypatch):
-    override_week = cfg.ROTATION_START + timedelta(weeks=1)
-    monkeypatch.setattr(
-        cfg,
-        "OVERRIDES",
-        [{"week_start": override_week, "slack_user_id": "U_NOT_A_REAL_ID"}],
-    )
-    with pytest.raises(ValueError):
-        cfg.get_person_for_week(override_week)
-
-
-def test_get_current_and_next_matches_consecutive_weeks():
-    day = cfg.ROTATION_START + timedelta(weeks=2, days=3)
-    current, nxt = cfg.get_current_and_next(day)
-    week_start = cfg.get_week_start(day)
-    assert current == cfg.get_person_for_week(week_start)
-    assert nxt == cfg.get_person_for_week(week_start + timedelta(days=7))
-
-
-def test_team_order_is_ralph_hussein_ahmad():
-    """The rotation order is deliberate (Ralph #1, Hussein #2, Ahmad #3);
-    position in TEAM is what drives it, so a reorder is a behaviour change."""
-    assert [p["name"] for p in cfg.TEAM] == [
-        "Ralph Rizk",
-        "Hussein Yassine",
-        "Ahmad Abdel Sater",
-    ]
-
-
-def test_live_schedule_from_2026_09_28():
-    """Locks in the schedule agreed on 2026-09-28 (Ralph swapped forward
-    because he is travelling the week of 2026-10-05). If someone reorders
-    TEAM or moves ROTATION_START without meaning to change who is on call,
-    this fails."""
-    expected = {
-        date(2026, 9, 28): "Ralph Rizk",
-        date(2026, 10, 5): "Hussein Yassine",
-        date(2026, 10, 12): "Ahmad Abdel Sater",
-        date(2026, 10, 19): "Ralph Rizk",
-        date(2026, 10, 26): "Hussein Yassine",
-        date(2026, 11, 2): "Ahmad Abdel Sater",
-    }
-    for week_start, name in expected.items():
-        assert cfg.get_person_for_week(week_start)["name"] == name, week_start
+def test_missing_configuration_raises(monkeypatch):
+    monkeypatch.delenv("ONCALL_API_URL", raising=False)
+    monkeypatch.delenv("ONCALL_API_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="ONCALL_API_URL"):
+        cfg.get_person_for_week(date(2026, 12, 21))
