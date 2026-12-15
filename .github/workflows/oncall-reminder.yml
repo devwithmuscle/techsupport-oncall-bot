@@ -39,6 +39,10 @@ jobs:
       - run: python oncall_reminder.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          # Who is on call comes from the on-call Worker (changed with /oncall
+          # in Slack). URL is a repo variable, token a repo secret.
+          ONCALL_API_URL: ${{ vars.ONCALL_API_URL }}
+          ONCALL_API_TOKEN: ${{ secrets.ONCALL_API_TOKEN }}
           # See oncall.yml - false for external cron dispatches, true only
           # when a human deliberately ticks the box.
           FORCE_POST: ${{ inputs.force }}

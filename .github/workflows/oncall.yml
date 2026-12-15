@@ -57,6 +57,10 @@ jobs:
       - run: python post_oncall.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          # Who is on call comes from the on-call Worker (changed with /oncall
+          # in Slack). URL is a repo variable, token a repo secret.
+          ONCALL_API_URL: ${{ vars.ONCALL_API_URL }}
+          ONCALL_API_TOKEN: ${{ secrets.ONCALL_API_TOKEN }}
           # Only ever true when a human ticks the box on a manual run - an
           # external cron dispatch sends no inputs, so this stays false and
           # the run goes through the normal due/duplicate checks.

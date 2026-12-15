@@ -8,12 +8,17 @@ support on-call rotation for a 3-person team:
 - **Friday 08:00 (Asia/Beirut)**: DMs the person going on call *next* week a
   heads-up.
 
-There's no server, database or hosting to manage. The rotation lives in one
-Python file ([`oncall_config.py`](oncall_config.py)). Everything else is two
-small scripts that GitHub Actions runs on a schedule, and they talk directly
-to the Slack Web API. Nothing is stored between runs: who is on call is
-worked out from the calendar, and "did I already post this?" is answered by
-reading Slack's own message history.
+Who is on call lives in a small Cloudflare Worker ([`worker/`](worker/)),
+and you change it from Slack, including from your phone, with the `/oncall`
+slash command: cover, swaps, reorders, adding or removing people, a change
+history and undo. A change takes effect immediately, with no commit, PR or
+deploy, and it's announced in `#tech-support`. See
+[Changing the schedule from Slack](#changing-the-schedule-from-slack-oncall).
+
+The weekly post and the Friday reminder are two small Python scripts that
+GitHub Actions runs on a schedule. They ask the Worker who is on call and
+talk directly to the Slack Web API. "Did I already post this?" is answered
+by reading Slack's own message history.
 
 ## Table of contents
 
@@ -23,14 +28,12 @@ reading Slack's own message history.
   - [Architecture](#architecture)
   - [A week in the life of the bot](#a-week-in-the-life-of-the-bot)
   - [How the on-call person is calculated](#how-the-on-call-person-is-calculated)
-- [Rotation configuration](#rotation-configuration)
-- [Changing the rotation (runbook)](#changing-the-rotation-runbook)
-  - [One-off swap or cover (PTO, travel, sickness)](#one-off-swap-or-cover-pto-travel-sickness)
-  - [Permanently changing the order](#permanently-changing-the-order)
-  - [Adding or removing a person](#adding-or-removing-a-person)
-  - [Changing the rotation mid-week](#changing-the-rotation-mid-week)
-  - [Previewing the schedule before you merge](#previewing-the-schedule-before-you-merge)
-  - [Changing the post times, channel or timezone](#changing-the-post-times-channel-or-timezone)
+- [Changing the schedule from Slack (`/oncall`)](#changing-the-schedule-from-slack-oncall)
+  - [Commands](#commands)
+  - [What a change does](#what-a-change-does)
+  - [Who can change it](#who-can-change-it)
+  - [Setting up the Worker (one time)](#setting-up-the-worker-one-time)
+- [Changing the post times, channel or timezone](#changing-the-post-times-channel-or-timezone)
 - [Code reference](#code-reference)
 - [Why it's built this way (the reliability design)](#why-its-built-this-way-the-reliability-design)
 - [Scheduling and the external cron trigger](#scheduling-and-the-external-cron-trigger)
@@ -45,33 +48,30 @@ reading Slack's own message history.
 
 ## Current rotation
 
-The order is **Ralph → Hussein → Ahmad**, repeating weekly, anchored so that
-Ralph has the week of **Monday 2026-09-28**.
+Type `/oncall` in Slack for the live schedule (next 8 weeks, manual changes
+marked), `/oncall team` for the order and `/oncall history` for recent
+changes.
 
-| Week (Mon – Sun) | On call |
-|---|---|
-| 2026-09-28 – 10-04 | Ralph Rizk |
-| 2026-10-05 – 10-11 | Hussein Yassine |
-| 2026-10-12 – 10-18 | Ahmad Abdel Sater |
-| 2026-10-19 – 10-25 | Ralph Rizk |
-| 2026-10-26 – 11-01 | Hussein Yassine |
-| 2026-11-02 – 11-08 | Ahmad Abdel Sater |
-
-This table is a snapshot for humans. The code is the source of truth. To see
-the live schedule, including any overrides, run the
-[preview one-liner](#previewing-the-schedule-before-you-merge).
+When the Worker took over, the order was **Ralph → Hussein → Ahmad**,
+repeating weekly, anchored so that Ralph had the week of **Monday
+2026-09-28**. That seed is `SEED` in
+[`worker/src/rotation.ts`](worker/src/rotation.ts). It's only read while KV
+is empty. After the first `/oncall` change, KV is the source of truth.
 
 ## Quick reference: common tasks
 
 | I want to… | Do this |
 |---|---|
-| Swap one week (PTO, travel) | Add an entry to `OVERRIDES` in `oncall_config.py`. See [one-off swap](#one-off-swap-or-cover-pto-travel-sickness) |
-| Change the order for good | Reorder `TEAM` **and** set `ROTATION_START`. See [permanently changing the order](#permanently-changing-the-order) |
-| Add or remove someone | Edit `TEAM` and re-anchor. See [adding or removing a person](#adding-or-removing-a-person) |
-| See who's on call for the next N weeks | Run the [preview one-liner](#previewing-the-schedule-before-you-merge) |
-| Re-send this week's channel post after a change | `gh workflow run oncall.yml -f force=true` (creates a second post, which is intended here) |
+| See who's on call | `/oncall` in Slack (`/oncall 12` for more weeks) |
+| Put someone on a week (PTO, travel, cover) | `/oncall set next ahmad` |
+| Swap two weeks | `/oncall swap next +2` |
+| Undo a manual change for one week | `/oncall clear next` |
+| Change the order for good | `/oncall team order ralph ahmad hussein` (starts next week) |
+| Add or remove someone | `/oncall team add @nour` / `/oncall team remove ralph` |
+| See who changed what | `/oncall history` |
+| Revert the last change | `/oncall undo` |
 | Check why a message didn't go out | Read the workflow's run log in the Actions tab. See [troubleshooting](#troubleshooting) |
-| Run the tests | `pip install -r requirements-dev.txt && pytest -q` |
+| Run the tests | `pip install -r requirements-dev.txt && pytest -q`, and `cd worker && npm ci && npm test` |
 | Rotate the GitHub token used by cron-job.org | See [If the token expires](#if-the-token-expires) |
 
 ## How it works
@@ -87,7 +87,7 @@ flowchart LR
     subgraph GHA["GitHub Actions"]
         W1["oncall.yml"] --> P1["post_oncall.py"]
         W2["oncall-reminder.yml"] --> P2["oncall_reminder.py"]
-        P1 --> CFG["oncall_config.py<br/>(who is on call)"]
+        P1 --> CFG["oncall_config.py<br/>(asks the Worker)"]
         P2 --> CFG
         P1 --> SU["slack_utils.py<br/>(due gate, dedup, Slack API)"]
         P2 --> SU
@@ -100,6 +100,9 @@ flowchart LR
     SU -- "conversations.open<br/>chat.postMessage" --> DM["DM to next<br/>on-call person"]
     SU -- "conversations.history<br/>(duplicate check)" --> CH
     SU -- "conversations.history" --> DM
+    CFG -- "GET /api/schedule" --> WK["On-call Worker<br/>(Cloudflare + KV)"]
+    SL["/oncall in Slack"] -- "slash command" --> WK
+    WK -- "change announcement,<br/>topic, DMs" --> CH
 ```
 
 The repo has four workflows:
@@ -109,6 +112,7 @@ The repo has four workflows:
 | [`oncall.yml`](.github/workflows/oncall.yml) ("Post weekly on-call") | `post_oncall.py` | cron-job.org dispatch (Mon 07:00), backup `schedule`, manual | Posts the schedule to `#tech-support` and sets the channel topic |
 | [`oncall-reminder.yml`](.github/workflows/oncall-reminder.yml) ("DM upcoming on-call reminder") | `oncall_reminder.py` | cron-job.org dispatch (Fri 08:00), backup `schedule`, manual | DMs next week's on-call person |
 | [`tests.yml`](.github/workflows/tests.yml) ("Tests") | `pytest -q` | every push and PR | Runs the test suite on Python 3.12 |
+| [`tests.yml`](.github/workflows/tests.yml), `worker` job | `npm test` in `worker/` | every push and PR | Typechecks and tests the Worker |
 | [`keepalive.yml`](.github/workflows/keepalive.yml) ("Keepalive") | n/a | 03:00 UTC on the 1st of each month, manual | Commits a timestamp to `.keepalive` so GitHub doesn't disable the schedules after 60 days of inactivity |
 
 Each Slack-facing workflow has **two independent triggers**:
@@ -142,144 +146,172 @@ at all.
 
 ### How the on-call person is calculated
 
-There's no stored state. For any date:
+The Worker keeps one JSON document in Workers KV: the team in rotation
+order, a `rotation_start` Monday, per-week overrides and the change history.
+For any week:
 
-1. `get_week_start(day)` finds the Monday of that rotation week, counting in
-   whole weeks from `ROTATION_START`.
-2. `get_person_for_week(monday)` checks `OVERRIDES` first. If that Monday is
-   overridden, the override wins.
-3. Otherwise it's `TEAM[weeks_since_ROTATION_START % len(TEAM)]`, a plain
+1. If that week's Monday has an override (from `set` or `swap`), it wins.
+2. Otherwise it's `team[weeks_since_rotation_start % len(team)]`, a plain
    round-robin.
 
-This has some consequences worth knowing:
+`oncall_config.py` asks the Worker's `/api/schedule` for this week and next,
+and nothing more. The Python side has no rotation logic of its own, so
+there's only one place where the answer can come from.
 
-- **Reordering `TEAM` or moving `ROTATION_START` re-computes every week**,
-  past and future. Past weeks don't matter because the bot only ever
-  looks at this week and next. Future weeks do, so treat any edit to either
-  one as a schedule change.
-- **Overrides are one week only.** They don't push anyone's later turns
-  along. Someone who covers a week keeps their own normal week too. To swap
-  two people, you need two overrides (see below).
-- "Today" is always worked out in `LOCAL_TZ` (Asia/Beirut), not on the
-  runner's UTC clock, so the Monday and Friday boundaries are local ones.
+Things worth knowing:
 
-## Rotation configuration
+- **Overrides are one week only.** `set` changes exactly one week and
+  doesn't push anyone's later turns along. `swap` writes both halves for you.
+- **`team` changes keep the current week.** `team order`, `add` and
+  `remove` re-anchor the rotation on the `from` week (next week by default).
+  Any week before that keeps whoever had it, pinned as an override if
+  necessary, so a reorder can never silently change who is on call right
+  now.
+- **"Today" is worked out in Asia/Beirut**, on both the Python and Worker
+  side, not on a UTC clock, so the Monday and Friday boundaries are local
+  ones.
 
-[`oncall_config.py`](oncall_config.py) holds everything about who is on
-call. It's the only file you'd normally edit.
+## Changing the schedule from Slack (`/oncall`)
 
-```python
-TEAM = [
-    {"name": "Ralph Rizk",         "slack_user_id": "U0A9K9QTY2X"},  # 1
-    {"name": "Hussein Yassine",    "slack_user_id": "U09G7RFKQDN"},  # 2
-    {"name": "Ahmad Abdel Sater",  "slack_user_id": "U0ACRNBP04R"},  # 3
-]
+### Commands
 
-ROTATION_START = date(2026, 9, 28)  # Monday - Ralph's week (TEAM[0])
+Anyone in the workspace can view:
 
-OVERRIDES = [
-    # {"week_start": date(2026, 8, 17), "slack_user_id": "U0A9K9QTY2X"},
-]
-
-LOCAL_TZ = "Asia/Beirut"
-```
-
-| Setting | Meaning |
+| Command | Shows |
 |---|---|
-| `TEAM` | The rotation order. Position in the list *is* the order: #1 goes first, then #2, then #3, then back to #1. `name` is shown in the "Next week" line and the channel topic. `slack_user_id` (the `U…` member ID from the person's Slack profile → ⋮ → *Copy member ID*) is used for the `@mention` and the DM. |
-| `ROTATION_START` | A Monday on which `TEAM[0]` is on call. Every other week is counted from here. It **must** be a Monday. |
-| `OVERRIDES` | One-week exceptions. Each entry pins one `week_start` (that week's Monday) to one `slack_user_id` and beats the normal rotation for that week only. The ID must belong to someone in `TEAM`. An unknown ID raises an error rather than posting a broken `@mention`. |
-| `LOCAL_TZ` | An IANA timezone name. Both scripts compute "today" and the target times in this zone, with DST handled by `zoneinfo`. |
+| `/oncall` | The next 8 weeks. Weeks changed by hand are marked *(changed)*. `/oncall 12` shows more (up to 26). |
+| `/oncall team` | The rotation order and each person's next rotation week |
+| `/oncall history` | The last 10 changes: when, who, the command, and which weeks moved. `/oncall history 25` shows more (up to 100). |
+| `/oncall help` | All of this |
 
-The target times aren't in this file. `TARGET_LOCAL_HOUR` is set in each
-script: 7 in `post_oncall.py` (Monday) and 8 in `oncall_reminder.py`
-(Friday).
+Only the schedule admins (see [Who can change it](#who-can-change-it)) can change it:
 
-## Changing the rotation (runbook)
+| Command | Does |
+|---|---|
+| `/oncall set <week> <person>` | Puts someone on one week. They can be anyone in Slack, not only the team. |
+| `/oncall swap <week> <week>` | Swaps who is on two weeks |
+| `/oncall clear <week>` | Removes a manual change, so the week goes back to the normal rotation |
+| `/oncall team order <person> <person> … [from <week>]` | Sets the whole order. The first person takes `<week>` (next week by default), and it cycles from there. |
+| `/oncall team add <person> [from <week>]` | Adds someone to the rotation. They go last in the cycle, and the current cycle carries on. |
+| `/oncall team remove <person> [from <week>]` | Takes someone out. If it was their turn that week, the next person in the order takes it. |
+| `/oncall undo` | Reverts the last change. The undo is recorded too, so undoing it again redoes the change. |
 
-Every change goes through a PR. CI runs the tests, and the change takes
-effect as soon as it's merged to `main`, because every run checks out `main`
-fresh. There's no deploy step.
+- **`<week>`** is `this`, `next`, `+3` (3 weeks from now), `22-dec`, `dec-22`
+  or `2026-12-22`. Any day in the week works. Without a year, it's the next
+  time that date comes round. Changes must be for this week or later, and
+  within the next 52 weeks.
+- **`<person>`** is a team member's name (first name, last name or the
+  start of the full name, e.g. `ahmad`) or an `@mention`. Use an `@mention`
+  for someone who isn't on the team yet.
 
-### One-off swap or cover (PTO, travel, sickness)
+Replies are only visible to you. Every reply to a change lists the weeks
+that moved, and `/oncall undo` is there if it wasn't what you meant.
 
-Use `OVERRIDES`, and leave `TEAM` and `ROTATION_START` alone. Example: Ahmad
-can't do the week of 2026-10-12, so he swaps with Ralph, who has 2026-10-19:
+### What a change does
 
-```python
-OVERRIDES = [
-    {"week_start": date(2026, 10, 12), "slack_user_id": "U0A9K9QTY2X"},  # Ralph covers Ahmad
-    {"week_start": date(2026, 10, 19), "slack_user_id": "U0ACRNBP04R"},  # Ahmad takes Ralph's week
-]
-```
+A change is saved as soon as you send the command, and then:
 
-- `week_start` must be the **Monday** of the week. Any other date won't
-  match anything, and the override will be silently ignored.
-- If it's only cover, with no swap back, add just the first entry.
-- It's fine to delete old entries once their week has passed. They have no
-  effect after that.
-- Add a test (or extend `test_live_schedule_from_2026_09_28`) if you want CI
-  to pin the result.
+1. **`#tech-support` gets an announcement**: who changed it, what changed,
+   and each week that moved (`Ralph Rizk → Ahmad Abdel Sater`). If this
+   week's person changed, it ends with `On call now: @them`.
+2. **If this week changed**, the channel topic is updated to
+   `On-call: <name>`.
+3. **If this week or next week changed**, the person taking it over gets a
+   DM, and so does the person coming off it. The DM to the incoming person
+   carries the week's `Week N-YYYY` marker, so it counts as their Friday
+   reminder and they don't get a second one.
+4. The next Monday post and Friday reminder use the new schedule
+   automatically.
 
-### Permanently changing the order
+The announcement deliberately has **no** `Week N-YYYY` marker in it. The
+Monday post looks for that marker in `#tech-support` to tell whether it
+already went out, so a marker in a change announcement could suppress it.
 
-Reordering `TEAM` on its own re-assigns **every** upcoming week, and usually
-someone's turn gets skipped or doubled. Decide which of these you want:
+If an announcement, topic update or DM fails (for example, the bot was
+removed from the channel), the change is still saved, and you get a second
+private reply listing what failed.
 
-- **"Same weeks for everyone, just tidy the list."** Reorder `TEAM`, then
-  move `ROTATION_START` by the right number of weeks so the live schedule
-  doesn't change. The 2026-09-01 reorder did exactly this (commit
-  `7662790`).
-- **"Change who is on call from a given week."** Reorder `TEAM` into the new
-  order and set `ROTATION_START` to the Monday on which `TEAM[0]` should
-  start. That's what the current config does: Ralph was travelling the week
-  of 2026-10-05, so from 2026-09-28 the order became Ralph → Hussein →
-  Ahmad.
+### Who can change it
 
-Either way, update `test_team_order_is_*` and the expected-weeks test in
-[`test_oncall_config.py`](test_oncall_config.py) to the new schedule, then
-[preview](#previewing-the-schedule-before-you-merge) it before merging.
+Only the Slack user IDs in `ADMIN_USER_IDS` in
+[`worker/wrangler.toml`](worker/wrangler.toml) can make changes. Right now
+that's Hussein Yassine (`U09G7RFKQDN`). Anyone else who tries is told who to
+ask. Adding an admin is a one-line change to that file plus
+`npx wrangler deploy`. It's kept out of `/oncall` on purpose, so nobody can
+make themselves an admin from Slack.
 
-### Adding or removing a person
+Every request is checked against Slack's signing secret, and anything older
+than 5 minutes is rejected, so only your Slack app can call the command.
+`/api/schedule` (what GitHub Actions reads) needs the `ONCALL_API_TOKEN`
+bearer token.
 
-1. Add or remove the entry in `TEAM`. Get the member ID from their Slack
-   profile.
-2. Set `ROTATION_START` to the Monday on which `TEAM[0]` should next be on
-   call, then check the preview. A change to `len(TEAM)` changes the
-   modulo, so the old anchor almost never gives the schedule you expect.
-3. Remove any `OVERRIDES` entries that point at someone who has left. Those
-   raise an error when their week comes round.
-4. Make sure a new person is in `#tech-support` and has DMs with the bot
-   allowed. Slack lets bots DM anyone in the workspace, so this is normally
-   fine.
+### Setting up the Worker (one time)
 
-### Changing the rotation mid-week
+Do this **before** merging the change that moved the schedule to the Worker.
+From then on, the Monday and Friday runs read the Worker, and they fail
+loudly if it isn't there.
 
-The bot sends each message **once per rotation week** and uses the
-`Week N-YYYY` marker to tell. A change merged partway through a week
-behaves like this:
+1. **Install and log in.**
 
-| Message | Already sent this week? | After you merge |
-|---|---|---|
-| Monday channel post and topic | Yes, with the old name | **Not re-sent automatically.** The marker for this week is already in the channel. Run `gh workflow run oncall.yml -f force=true` to post a corrected schedule and update the topic. |
-| Friday DM for *this* week | Went to the old person | The new person hasn't had a DM with this week's marker, so the next scheduled run (08:00 or 14:00 Beirut) **DMs them automatically** ("You're on call starting Monday"). Nothing to do unless you want it sooner, in which case run `gh workflow run oncall-reminder.yml` with no `force`. |
-| Friday DM for *next* week | Not yet | Goes to the right person on Friday as normal. |
+   ```bash
+   cd worker
+   npm ci
+   npx wrangler login
+   ```
 
-Don't use `force` on the reminder workflow for this. A forced reminder
-always targets *next* Monday, not the current week.
+   If npm blocks `workerd`'s install script, run
+   `npm install-scripts approve workerd`. You only need it for `wrangler dev`.
 
-### Previewing the schedule before you merge
+2. **Create the KV namespace** and paste the `id` it prints into
+   `wrangler.toml` (replacing `REPLACE_WITH_KV_NAMESPACE_ID`):
 
-From the repo root:
+   ```bash
+   npx wrangler kv namespace create ONCALL
+   ```
 
-```bash
-python3 -c "import oncall_config as c, datetime as d; m=c.get_week_start(d.date.today()); [print(m+d.timedelta(weeks=i), c.get_person_for_week(m+d.timedelta(weeks=i))['name']) for i in range(8)]"
-```
+3. **Add the secrets.** Each command prompts for the value:
 
-This prints the Monday and the on-call person for this week and the next
-seven, overrides included. It needs no token and makes no Slack calls.
+   ```bash
+   npx wrangler secret put SLACK_SIGNING_SECRET   # Slack app → Basic Information → Signing Secret
+   npx wrangler secret put SLACK_BOT_TOKEN        # the same xoxb- token as the GitHub secret
+   openssl rand -hex 32                            # make an API token, then:
+   npx wrangler secret put ONCALL_API_TOKEN
+   ```
 
-### Changing the post times, channel or timezone
+4. **Deploy**, and note the URL it prints
+   (`https://techsupport-oncall.<subdomain>.workers.dev`):
+
+   ```bash
+   npx wrangler deploy
+   curl -s -H "Authorization: Bearer <ONCALL_API_TOKEN>" https://techsupport-oncall.<subdomain>.workers.dev/api/schedule
+   ```
+
+   The `curl` should show this week and next.
+
+5. **Add the slash command to the Slack app** (api.slack.com/apps → the app):
+   - **Slash Commands → Create New Command**: command `/oncall`, request URL
+     `https://techsupport-oncall.<subdomain>.workers.dev/slack/command`,
+     usage hint `[set|swap|clear|team|history|undo|help]`, and tick
+     **Escape channels, users, and links sent to your app**, so
+     `@mentions` arrive as user IDs.
+   - **OAuth & Permissions**: add the `users:read` bot scope, which is used
+     to get the name of someone `@mentioned` who isn't on the team.
+     Creating the command adds `commands` on its own.
+   - **Reinstall the app** when Slack asks. If the bot token changes, update
+     it in both places: the `SLACK_BOT_TOKEN` GitHub secret and
+     `npx wrangler secret put SLACK_BOT_TOKEN`.
+
+6. **Give GitHub Actions the Worker** (Settings → Secrets and variables →
+   Actions):
+   - *Secret* `ONCALL_API_TOKEN`: the same value as in step 3.
+   - *Variable* `ONCALL_API_URL`: the workers.dev URL from step 4.
+
+7. **Try it**: `/oncall` in Slack, then merge.
+
+To change the Worker's code later, edit `worker/`, run `npm test`, and run
+`npx wrangler deploy`. Schedule changes never need a deploy.
+
+## Changing the post times, channel or timezone
 
 Each of these is set in more than one place, so change all of them together:
 
@@ -288,8 +320,8 @@ Each of these is set in more than one place, so change all of them together:
 | Monday post time | `TARGET_LOCAL_HOUR` in `post_oncall.py`, **and** the cron-job.org job's schedule (plus `JOBS` in `scripts/setup_cron_jobs.py`) |
 | Friday reminder time | `TARGET_LOCAL_HOUR` in `oncall_reminder.py`, **and** the cron-job.org job (plus `JOBS` in the setup script) |
 | Reminder day (e.g. Thursday) | `target_friday = candidate_monday - timedelta(days=3)` in `oncall_reminder.py`, the cron job, and the `wday` in the setup script |
-| Channel | `CHANNEL` in `post_oncall.py`. Invite the bot to the new channel. |
-| Timezone | `LOCAL_TZ` in `oncall_config.py`, the cron-job.org job timezone, and `TIMEZONE` in the setup script |
+| Channel | `CHANNEL` in `post_oncall.py` **and** `CHANNEL` in `worker/wrangler.toml` (where changes are announced). Invite the bot to the new channel. |
+| Timezone | `LOCAL_TZ` in `oncall_config.py`, `LOCAL_TZ` in `worker/wrangler.toml`, the cron-job.org job timezone, and `TIMEZONE` in the setup script |
 
 If the script's target time is **later** than the cron job, the dispatch
 arrives before the message is due and does nothing, so the message only
@@ -301,12 +333,19 @@ Keep the two the same.
 
 | File | Contents |
 |---|---|
-| [`oncall_config.py`](oncall_config.py) | `TEAM`, `ROTATION_START`, `OVERRIDES`, `LOCAL_TZ`, and the rotation maths: `get_week_start`, `get_week_range`, `get_person_for_week`, `get_current_and_next`, `find_person_by_id` |
+| [`oncall_config.py`](oncall_config.py) | `LOCAL_TZ`, `get_week_start`, `get_week_range`, and `get_person_for_week` / `get_current_and_next`, which ask the Worker's `/api/schedule`. **Raises** if the Worker can't be reached or a week has nobody on it. |
 | [`post_oncall.py`](post_oncall.py) | `build_message(today)`, `build_topic(today)`, `main()`. Resolves `#tech-support` to an ID, runs the due and duplicate check against Monday 07:00, posts, then updates the topic. A topic failure only prints a warning and never fails the run. |
 | [`oncall_reminder.py`](oncall_reminder.py) | `get_next_monday`, `build_message`, `send_reminder_for`, `main()`. Checks two candidate weeks per run, this week's Monday and then next week's, each against its own Friday 08:00, and sends the oldest one that's due. |
 | [`slack_utils.py`](slack_utils.py) | Shared Slack and gate helpers:<br/>• `local_now(tz)`: the current time in the local zone<br/>• `is_due(tz, target)`: true once the target moment has passed, and stays true<br/>• `week_marker(monday)`: `"Week N-YYYY"` (ISO week and ISO year)<br/>• `already_announced(token, channel_id, marker, since)`: pages through `conversations.history` since `since`. **Raises** on any API error. It never assumes "not posted".<br/>• `due_and_unannounced(...)`: the combined gate both scripts use<br/>• `resolve_channel_id`, `open_dm`, `post_message`, `set_channel_topic`: thin Slack Web API wrappers that raise on `ok: false` |
+| [`worker/src/rotation.ts`](worker/src/rotation.ts) | The schedule model: `SEED`, overrides, the round-robin, diffs between two schedules, and re-anchoring for `team` changes that keeps the current week |
+| [`worker/src/commands.ts`](worker/src/commands.ts) | `/oncall` parsing (weeks, people) and every command. Returns the reply plus the new state and history entry when something changed. |
+| [`worker/src/effects.ts`](worker/src/effects.ts) | What a change sends: the `#tech-support` announcement, the topic and the DMs |
+| [`worker/src/slack.ts`](worker/src/slack.ts) | Slack signature verification and the Web API calls |
+| [`worker/src/index.ts`](worker/src/index.ts) | Routes `/slack/command`, `/api/schedule` and `/health`, and loads and saves KV |
+| [`worker/wrangler.toml`](worker/wrangler.toml) | Worker config: KV binding, `ADMIN_USER_IDS`, `CHANNEL`, `LOCAL_TZ` |
 | [`scripts/setup_cron_jobs.py`](scripts/setup_cron_jobs.py) | Creates both cron-job.org jobs through their API. Supports `--dry-run` and prints payloads with the token redacted. It's idempotent: jobs with an existing title are skipped. It retries cron-job.org's 429 rate limit. |
-| `test_*.py` | pytest suite, one file per module. See [testing](#running-locally-and-testing). |
+| `test_*.py`, `conftest.py` | pytest suite, one file per module. `conftest.py` swaps the Worker call for a fixed rotation. See [testing](#running-locally-and-testing). |
+| `worker/test/*.test.ts` | vitest suite for the Worker |
 | `requirements.txt` | Runtime dependency: `requests` (pinned) |
 | `requirements-dev.txt` | Test dependencies: `requests`, `pytest` |
 | `.keepalive` | A timestamp written monthly by `keepalive.yml`. Don't edit it. |
@@ -316,6 +355,8 @@ Keep the two the same.
 | Variable | Used by | Meaning |
 |---|---|---|
 | `SLACK_BOT_TOKEN` | both scripts | The bot token (`xoxb-…`). It comes from the repo secret of the same name. |
+| `ONCALL_API_URL` | both scripts | The Worker's base URL. It comes from the repo variable of the same name. |
+| `ONCALL_API_TOKEN` | both scripts | Bearer token for the Worker's `/api/schedule`. It comes from the repo secret of the same name. |
 | `FORCE_POST` | both scripts | `"true"` skips the due and duplicate checks. The workflows set it from the `force` dispatch input, and it's false by default. |
 | `CRONJOB_API_KEY`, `GITHUB_PAT` | `setup_cron_jobs.py` only | The cron-job.org API key, and the fine-grained PAT that the jobs call GitHub with |
 
@@ -495,6 +536,8 @@ live setup is already done.
    | `channels:history` / `groups:history` | The duplicate check on the channel post (public / private channel) |
    | `channels:read` / `groups:read` | Resolving `#tech-support` to a channel ID |
    | `channels:manage` / `groups:write.topic` | Updating the channel topic |
+   | `commands` | The `/oncall` slash command |
+   | `users:read` | Getting the name of an `@mentioned` person who isn't on the team |
 
    Invite the bot to `#tech-support`. **After adding a scope, reinstall the
    app** and update the secret. A token only carries the scopes it had when
@@ -503,7 +546,9 @@ live setup is already done.
 2. **Add the token as a GitHub Actions secret** named `SLACK_BOT_TOKEN`
    (Settings → Secrets and variables → Actions).
 
-3. **Edit `oncall_config.py`**: set `TEAM`, `ROTATION_START` and `LOCAL_TZ`.
+3. **Set up the Worker** as described in
+   [Setting up the Worker](#setting-up-the-worker-one-time). Set the starting
+   team with `/oncall team order …`, or edit `SEED` before the first deploy.
 
 4. **Change `CHANNEL` in `post_oncall.py`** if you're not using
    `#tech-support`.
@@ -524,12 +569,20 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-There are 55 tests at the time of writing, and none of them need a Slack
-token or network access. Slack responses and the clock are mocked.
+```bash
+cd worker && npm ci && npm test
+```
+
+There are 49 Python tests and 54 Worker tests at the time of writing. None
+of them need a Slack token, a Cloudflare account or network access: Slack,
+the Worker, KV and the clock are all faked.
 
 | File | Covers |
 |---|---|
-| `test_oncall_config.py` | Week boundaries, round-robin order, overrides (including unknown IDs), and **the live schedule and team order**, so an accidental reorder fails CI |
+| `test_oncall_config.py` | Week boundaries, the `/api/schedule` request (URL, token, params), and raising when the Worker errors, isn't configured, or has nobody on a week |
+| `worker/test/rotation.test.ts` | Dates and ISO week markers (checked against Python's), the seeded live schedule, overrides, diffs, pruning, and `team` changes keeping the current week |
+| `worker/test/commands.test.ts` | Every `/oncall` command: week and person parsing, admin-only changes, no-ops, undo and history |
+| `worker/test/index.test.ts` | Slack signature checks, saving to KV, the announcement (with no week marker), topic and DMs, failure reporting, and `/api/schedule` auth and parameters |
 | `test_post_oncall.py` | Message and topic formatting, plus end-to-end `main()` runs against a simulated clock: on time, not yet due, late by hours, whole day missed, already posted, dispatch with and without `force`, and passing a channel ID (not `#name`) to the history check |
 | `test_oncall_reminder.py` | Next-Monday maths, message format, and end-to-end `main()` runs: on time, before Friday, late on Saturday, whole weekend missed (catches up on Monday), already sent |
 | `test_slack_utils.py` | `is_due`, `week_marker`, `already_announced` (including pagination, the `oldest` parameter and raising on errors), and every Slack wrapper's success and error paths |
@@ -623,13 +676,23 @@ If none of that explains it, check whether the workflow ran at all. If
 neither workflow has run in the last several hours, check cron-job.org's job
 history (a 401 means the PAT expired) and GitHub's status page.
 
-**The wrong person was announced.** Run the
-[preview one-liner](#previewing-the-schedule-before-you-merge) on `main`. If
-the preview is right but the post was wrong, the config probably changed
-after that week's post went out. See
-[changing the rotation mid-week](#changing-the-rotation-mid-week). If the
-preview is wrong too, check `OVERRIDES` for a date that isn't a Monday and
-check that `ROTATION_START` is the Monday you meant.
+**The wrong person was announced.** Run `/oncall` and `/oncall history`.
+If the schedule is right now but the post was wrong, it was changed after
+the post went out. The change announcement in `#tech-support` is the
+correction. If the schedule itself is wrong, fix it with `/oncall set` or
+`/oncall undo`.
+
+**`On-call Worker returned HTTP …` or `ONCALL_API_URL and ONCALL_API_TOKEN
+must be set`.** The run couldn't ask the Worker, so it failed rather than
+guess. Check the `ONCALL_API_URL` variable and `ONCALL_API_TOKEN` secret in
+the repo settings, check that the token matches the Worker's
+(`npx wrangler secret put ONCALL_API_TOKEN` to reset it), and check that
+the Worker is up (`/health`). The next scheduled run retries.
+
+**`/oncall` says "dispatch_failed" or doesn't answer.** Slack couldn't reach
+the Worker, or the Worker rejected the signature. Check the request URL in
+the Slack app's slash command settings and the `SLACK_SIGNING_SECRET`
+Worker secret. `npx wrangler tail` shows live requests and errors.
 
 **`missing_scope` error.** The error shows the `needed` and `provided`
 scopes. If `needed` is already ticked in the Slack app config, the token is
@@ -638,9 +701,6 @@ older than the scope: reinstall the app and update `SLACK_BOT_TOKEN`.
 **`channel_not_found` or `not_in_channel`.** The bot isn't in the channel,
 or `CHANNEL` in `post_oncall.py` doesn't match the channel's name. Invite
 the bot with `/invite @<bot name>`.
-
-**`Override references unknown slack_user_id`.** An `OVERRIDES` entry points
-at someone who isn't in `TEAM`. Fix the ID or remove the entry.
 
 **A duplicate was posted.** Either someone ran the workflow with
 `force: true`, which skips the duplicate check by design, or a recurring
@@ -675,22 +735,28 @@ Actions tab.
 - **No alerting beyond GitHub's failed-run email.** A bad token or revoked
   scope now fails the run loudly instead of silently posting duplicates, but
   nothing pages anyone.
-- **Overrides don't cascade.** An override changes exactly one week. For a
-  swap, you have to add both halves yourself.
-- **Mid-week changes don't re-post by themselves.** See
-  [changing the rotation mid-week](#changing-the-rotation-mid-week).
+- **The Worker is a dependency of the weekly runs.** If it's down, or the
+  token is wrong, the Monday post and Friday reminder fail loudly and retry
+  on the next run, rather than guessing who is on call.
+- **KV is eventually consistent.** Another Cloudflare location can take up
+  to about 60 seconds to see a change, so a GitHub run that lands in that
+  window might read the old schedule. The change announcement has already
+  gone out by then. Rerun the workflow if it matters.
+- **Admins are set in `wrangler.toml`**, so adding one needs a deploy. This
+  is on purpose.
 
 ## Contributing
 
 1. Branch off `main`. Don't push to it directly.
-2. Make the change. If it affects who is on call, update the schedule tests
-   in `test_oncall_config.py` so CI pins the intended weeks.
-3. Run `pytest -q` locally, then open a PR. `tests.yml` runs the same suite.
-4. Merge. The next run picks the change up from `main`, with no deploy step.
-5. If the change affects the current week, follow
-   [changing the rotation mid-week](#changing-the-rotation-mid-week).
+2. Make the change. Schedule changes don't go through code: use `/oncall`.
+3. Run `pytest -q` and, for Worker changes, `cd worker && npm test`, then
+   open a PR. `tests.yml` runs both.
+4. Merge. The Python scripts pick the change up from `main`. Worker changes
+   also need `cd worker && npx wrangler deploy`.
 
 Code style: plain standard-library Python plus `requests`, with no framework.
+The Worker is plain TypeScript with no dependencies beyond the Workers
+runtime.
 Comments explain *why*. Most of the non-obvious choices trace back to one of
 the incidents above, so read the comment before "simplifying" something.
 
@@ -705,3 +771,4 @@ the incidents above, so read the comment before "simplifying" something.
 | 2026-09-01 | Order tidied to Hussein → Ralph → Ahmad, with the anchor moved to 2026-07-27 so no weeks changed |
 | 2026-09-28 | Ralph is travelling the week of 2026-10-05, so the order becomes **Ralph → Hussein → Ahmad from 2026-09-28**: Ralph 09-28, Hussein 10-05, Ahmad 10-12, and repeating |
 | 2026-09-28 | Backup `schedule` moved from 08:00/20:00 to 08:00/14:00 Beirut so catch-up messages don't arrive in the evening |
+| 2026-12 | The schedule moves to a Cloudflare Worker. Changes are made from Slack with `/oncall` (admin-only, announced in `#tech-support`, with history and undo) instead of PRs to `oncall_config.py`. |
