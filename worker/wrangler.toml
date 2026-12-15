@@ -16,7 +16,7 @@ LOCAL_TZ = "Asia/Beirut"
 # then paste the id it prints here.
 [[kv_namespaces]]
 binding = "ONCALL"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "6e3b5820fe19430c8444fc58b77c1caf"
 
 # Secrets (npx wrangler secret put <NAME>), never in this file:
 #   SLACK_SIGNING_SECRET  Slack app -> Basic Information -> Signing Secret
