@@ -1,7 +1,8 @@
 # techsupport-oncall-bot
 
-A serverless Slack bot, built entirely on GitHub Actions, that runs the tech
-support on-call rotation for a 3-person team:
+A Slack bot that runs the tech support on-call rotation for a 3-person team.
+It's built on GitHub Actions and a small Cloudflare Worker, with no server to
+manage:
 
 - **Monday 07:00 (Asia/Beirut)**: posts the week's on-call schedule to
   `#tech-support` and sets the channel topic to `On-call: <name>`.
@@ -83,6 +84,7 @@ flowchart LR
     subgraph Triggers
         CJ["cron-job.org<br/>(primary, punctual)"]
         GS["GitHub schedule<br/>(backup, 05:00 + 11:00 UTC)"]
+        CF["Worker cron<br/>(second on-time trigger)"]
     end
     subgraph GHA["GitHub Actions"]
         W1["oncall.yml"] --> P1["post_oncall.py"]
@@ -96,6 +98,8 @@ flowchart LR
     CJ --> W2
     GS --> W1
     GS --> W2
+    CF -- "workflow_dispatch<br/>Mon 07:00 / Fri 08:00" --> W1
+    CF --> W2
     SU -- "chat.postMessage<br/>conversations.setTopic" --> CH["#tech-support"]
     SU -- "conversations.open<br/>chat.postMessage" --> DM["DM to next<br/>on-call person"]
     SU -- "conversations.history<br/>(duplicate check)" --> CH
@@ -103,14 +107,16 @@ flowchart LR
     CFG -- "GET /api/schedule" --> WK["On-call Worker<br/>(Cloudflare + KV)"]
     SL["/oncall in Slack"] -- "slash command" --> WK
     WK -- "change announcement,<br/>topic, DMs" --> CH
+    WK -- "watchdog: sends a missed<br/>post or reminder itself" --> CH
+    WK -.-> DM
 ```
 
 The repo has four workflows:
 
 | Workflow | Script | Triggers | Does |
 |---|---|---|---|
-| [`oncall.yml`](.github/workflows/oncall.yml) ("Post weekly on-call") | `post_oncall.py` | cron-job.org dispatch (Mon 07:00), backup `schedule`, manual | Posts the schedule to `#tech-support` and sets the channel topic |
-| [`oncall-reminder.yml`](.github/workflows/oncall-reminder.yml) ("DM upcoming on-call reminder") | `oncall_reminder.py` | cron-job.org dispatch (Fri 08:00), backup `schedule`, manual | DMs next week's on-call person |
+| [`oncall.yml`](.github/workflows/oncall.yml) ("Post weekly on-call") | `post_oncall.py` | cron-job.org and Worker dispatch (Mon 07:00), backup `schedule`, manual | Posts the schedule to `#tech-support` and sets the channel topic |
+| [`oncall-reminder.yml`](.github/workflows/oncall-reminder.yml) ("DM upcoming on-call reminder") | `oncall_reminder.py` | cron-job.org and Worker dispatch (Fri 08:00), backup `schedule`, manual | DMs next week's on-call person |
 | [`tests.yml`](.github/workflows/tests.yml) ("Tests") | `pytest -q` | every push and PR | Runs the test suite on Python 3.12 |
 | [`tests.yml`](.github/workflows/tests.yml), `worker` job | `npm test` in `worker/` | every push and PR | Typechecks and tests the Worker |
 | [`keepalive.yml`](.github/workflows/keepalive.yml) ("Keepalive") | n/a | 03:00 UTC on the 1st of each month, manual | Commits a timestamp to `.keepalive` so GitHub doesn't disable the schedules after 60 days of inactivity |
@@ -143,9 +149,11 @@ Using the current rotation as the example:
 
 | When (Asia/Beirut) | What happens |
 |---|---|
-| **Fri 2026-10-02 08:00** | cron-job.org dispatches `oncall-reminder.yml`. The script works out that week 41 (Mon 10-05) belongs to Hussein, opens a DM with him, finds no `Week 41-2026` marker in that DM since Friday 08:00, and sends *"You're on call starting Monday."* |
+| **Fri 2026-10-02 08:00** | cron-job.org dispatches `oncall-reminder.yml`, and so does the Worker's cron (if `GITHUB_DISPATCH_TOKEN` is set). Whichever run comes second finds the marker and exits. The script works out that week 41 (Mon 10-05) belongs to Hussein, opens a DM with him, finds no `Week 41-2026` marker in that DM since Friday 08:00, and sends *"You're on call starting Monday."* |
+| Fri 10:30–20:30, at :30 past each hour | The Worker's watchdog finds `Week 41-2026` in Hussein's DM and does nothing. Had nothing gone out, it would send the reminder itself and DM the admins. |
 | Fri–Sun, twice a day | The backup `schedule` runs both workflows. Each one sees its marker already in Slack history, or sees it isn't due yet, logs why and exits without posting. |
 | **Mon 2026-10-05 07:00** | cron-job.org dispatches `oncall.yml`. The script works out Hussein is on call this week and Ahmad next, posts the schedule to `#tech-support` tagging `@Hussein`, and sets the topic to `On-call: Hussein Yassine`. |
+| Mon 09:30–20:30, at :30 past each hour | The Worker's watchdog finds `Week 41-2026` in `#tech-support` and does nothing. |
 | Mon–Sun, twice a day | Backup runs of `oncall.yml` find `Week 41-2026` in the channel since Monday 07:00 and exit. |
 
 If a trigger is missed, whether the run is late, dropped, or the whole day
@@ -821,3 +829,4 @@ the incidents above, so read the comment before "simplifying" something.
 | 2026-09-28 | Ralph is travelling the week of 2026-10-05, so the order becomes **Ralph → Hussein → Ahmad from 2026-09-28**: Ralph 09-28, Hussein 10-05, Ahmad 10-12, and repeating |
 | 2026-09-28 | Backup `schedule` moved from 08:00/20:00 to 08:00/14:00 Beirut so catch-up messages don't arrive in the evening |
 | 2026-12 | The schedule moves to a Cloudflare Worker. Changes are made from Slack with `/oncall` (admin-only, announced in `#tech-support`, with history and undo) instead of PRs to `oncall_config.py`. |
+| 2026-12-15 | The Worker gets its own cron: a second on-time trigger, and a watchdog that sends a missed Monday post or Friday reminder itself and DMs the admins. |
